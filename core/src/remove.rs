@@ -67,9 +67,13 @@ pub(crate) fn empty(f: &Held, wanted: &dyn Fn(Kind) -> bool, notes: &mut Vec<Not
 /// Move a file Windows still uses to a name of its own and leave that one to the restart. Its
 /// real name is never given to Windows: a new installation before the restart would lose it.
 fn at_restart(job: &Job, path: &Path) -> Note {
-    let mut to = path.as_os_str().to_owned();
-    to.push(format!(".old-{}", files::random_digits()));
-    let to = PathBuf::from(to);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    // One that was moved before gets a new number, not a second one.
+    let name = match name.rsplit_once(".old-") {
+        Some((first, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => first,
+        _ => &name,
+    };
+    let to = path.with_file_name(format!("{name}.old-{}", files::random_digits()));
     if files::rename(path, &to, job.places.patience).is_err() {
         return Note::InUse(path.into());
     }

@@ -1,0 +1,124 @@
+// Karasu Fluent: the colours and small controls, taken from Karasu DPI.
+
+import { Palette } from "std-widgets.slint";
+
+export enum Tone { off, busy, good, warning, error }
+export enum Look { plain, primary, danger }
+
+export global Kf {
+    // Follows Windows. The trial build sets it for pictures.
+    in-out property <bool> dark: Palette.color-scheme != ColorScheme.light;
+    out property <color> mica: dark ? #16171a : #edf0f5;
+    out property <color> canvas: dark ? #212227 : #ffffff;
+    out property <color> card: dark ? #28292f : #f6f7fa;
+    out property <color> card-hover: dark ? #30323a : #eceff5;
+    out property <color> card-subtle: dark ? #1c1d21 : #f1f3f8;
+    out property <color> stroke: dark ? #ffffff14 : #0f172a17;
+    out property <color> stroke-strong: dark ? #ffffff29 : #0f172a2e;
+    out property <color> text: dark ? #f2f3f5 : #14171f;
+    out property <color> text-2: dark ? #b4b8c3 : #474e5c;
+    out property <color> text-3: dark ? #8f94a1 : #656d7d;
+    out property <color> brand: dark ? #22d3ee : #0e7490;
+    out property <color> brand-bg: dark ? #0c7c94 : #0e7490;
+    out property <color> brand-bg-hover: dark ? #0e90ac : #155e75;
+    out property <color> ok: dark ? #4ade80 : #15803d;
+    out property <color> warn: dark ? #f7a93b : #b45309;
+    out property <color> danger: dark ? #fb7185 : #be123c;
+    out property <color> danger-btn: dark ? #e11d48 : #be123c;
+    out property <color> danger-btn-hover: dark ? #be123c : #9f1239;
+    out property <color> track: dark ? #353842 : #cbd2df;
+    pure public function tone(t: Tone) -> color {
+        t == Tone.good ? ok : t == Tone.busy ? brand : t == Tone.warning ? warn : t == Tone.error ? danger : text-3
+    }
+}
+
+export component Body inherits Text {
+    font-size: 13px;
+    color: Kf.text-2;
+    wrap: word-wrap;
+}
+
+component Press inherits Rectangle {
+    in property <bool> enabled: true;
+    in property <string> label;
+    in property <length> ring: 7px;
+    out property <bool> hovered: touch.has-hover;
+    callback clicked();
+    public function take-focus() { keys.focus(); }
+    border-radius: ring;
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == Key.Return || e.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+    @children
+    if keys.has-focus : Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: root.ring;
+        border-width: 2px;
+        border-color: Kf.brand;
+    }
+}
+
+export component TextButton inherits Press {
+    in property <string> text;
+    in property <Look> look;
+    label: text;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    height: 34px;
+    min-width: max(92px, ink.preferred-width + 28px);
+    border-width: look == Look.plain ? 1px : 0px;
+    border-color: Kf.stroke-strong;
+    background: look == Look.primary ? (self.hovered ? Kf.brand-bg-hover : Kf.brand-bg)
+        : look == Look.danger ? (self.hovered ? Kf.danger-btn-hover : Kf.danger-btn)
+        : self.hovered ? Kf.card-hover : Kf.card;
+    animate background { duration: 140ms; }
+    ink := Text {
+        text: root.text;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.look == Look.plain ? Kf.text : #ffffff;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component Switch inherits Press {
+    in property <bool> on;
+    in property <string> text;
+    label: text;
+    ring: 10.5px;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: on;
+    accessible-label: text;
+    accessible-action-default => { root.clicked(); }
+    width: 40px;
+    height: 21px;
+    background: on ? Kf.brand-bg : Kf.track;
+    border-width: on ? 0px : 1px;
+    border-color: Kf.stroke-strong;
+    Rectangle {
+        width: 13px;
+        height: 13px;
+        y: 4px;
+        x: root.on ? parent.width - self.width - 4px : 4px;
+        border-radius: 6.5px;
+        background: #ffffff;
+        animate x { duration: 160ms; easing: ease-out; }
+    }
+}

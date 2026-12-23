@@ -1,0 +1,23 @@
+import { LineEdit } from "std-widgets.slint";
+
+export component Sample inherits Window {
+    in property <string> version;
+    in property <string> problem;
+    in-out property <string> note <=> edit.text;
+    callback edited(string);
+    title: "Karasu Sample " + version;
+    width: 380px;
+    height: 200px;
+    background: #212227;
+    VerticalLayout {
+        padding: 22px;
+        spacing: 12px;
+        Text { text: "Karasu Sample " + root.version; font-size: 20px; font-weight: 600; color: root.version == "1.0.0" ? #22d3ee : #fb923c; }
+        Text {
+            text: root.problem != "" ? root.problem : "A harmless app to try the setup with. What you type here is its setting:";
+            color: #b4b8c3;
+            wrap: word-wrap;
+        }
+        edit := LineEdit { visible: root.problem == ""; edited(t) => { root.edited(t); } }
+    }
+}

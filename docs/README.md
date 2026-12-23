@@ -1,0 +1,147 @@
+# Karasu Setup
+
+Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows yükleyicisi. Rust, AGPL-3.0, yalnız 64 bit Windows. İlk kullanacak uygulama Karasu DPI.
+
+**Durum:** ilk sürüm, zararsız örnek uygulamayla geçici klasörlerde çalışıyor. Gerçek `Program Files`, gerçek kayıt defteri, yönetici izni, zamanlanmış görev ve yeniden başlatma **henüz denenmedi**; her biri kullanıcının ayrı onayını bekler. Yayımlanmadı, uzak depo yok.
+
+## Çerçeve (kullanıcı onayladı, 2026-12-23)
+- Tek indirilen EXE: kurma, güncelleme, onarma, kaldırma. Başlat menüsü ve Windows'un "Yüklü uygulamalar" listesi.
+- **Kaldırmanın tamamı yükleyicide.** Uygulamanın temizlik veya kapatma komutu yok; yükleyici uygulamanın hiçbir EXE'sini çalıştırmaz.
+- Ortak çekirdek uygulama adı bilmez. Yeni uygulama yalnız bir tanım dosyası ve paket ekler.
+- İlk sürümde yok: Karasu Hub, kod imzası, internetten güncelleme, kurulum sonunda uygulamayı açma, kullanıcı klasörlerindeki (`%APPDATA%`) veriyi silme.
+
+## Bozulmayacak kurallar
+1. Klasör yolları Windows'tan alınır; komut satırı, ortam değişkeni ve kayıt defterinden alınmaz.
+2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; bizim yerimizde bağlantı veya başkasının yazabildiği klasör varsa başlamadan durulur.
+3. Yeni sürüm diskte tam ve denetlenmiş olmadan eskisine dokunulmaz. İşlem kaydı `Committed` olana kadar her yol eski sürüme, ondan sonra yeni sürüme çıkar.
+4. Uygulama zorla kapatılmaz. WinDivert hizmetine ve sürücüsüne dokunulmaz.
+5. Kullanımdaki dosyanın asıl adı yeniden başlatmada silmeye verilmez; yalnız benzersiz yeni ad verilir.
+6. Betik, `cmd` ve geçici klasör yok.
+7. Çıkış kodlarının anlamı değişmez.
+
+## Klasörler
+| Yer | Ne |
+|---|---|
+| `core/` | Bütün iş. `install.rs` kurma ve geri dönüş, `remove.rs` kaldırma, `definition.rs` tanım ve denetimi, `package.rs` paket, `secure.rs` klasör güveni, `autostart.rs` eski görevin çevrilmesi, `system.rs` Windows (ve testler için taklidi) |
+| `core/tests/windows.rs` | Tasarımın dayandığı Windows davranışları |
+| `core/tests/flow.rs` | Bütün akışlar; her adımda hata ve her adımda kesilme |
+| `setup/` | Pencere ve sessiz komutlar. `trial` özelliği: yönetici izinsiz, yalnız yanındaki `Trial PC` klasöründe çalışır; yayımlanan sürüme girmez |
+| `pack/` | Tanım + dosyalar → tek EXE ve SHA-256 |
+| `sample/` | Zararsız örnek uygulama ve örnek tanım |
+
+Diskte: uygulama `Program Files\Karasu\<Ad>`, kurulu yükleyici `Program Files\Karasu\Setup\<kimlik>` (`setup.exe`, `package.bin`, `installed.json`), iş sırasında `Setup\state` (yalnız yöneticiler okuyabilir).
+
+## Komutlar
+```
+cargo test                                         çekirdek testleri
+cargo test -p karasu-setup                         komut satırı testi
+powershell -File scripts/make-trial.ps1            iki deneme yükleyicisi: paket\deneme
+node scripts/check-trial.mjs                       o ikisini uçtan uca dener (sahte DLL testi dahil)
+```
+Gerçek yükleyici:
+```
+cargo run --release -p karasu-pack -- --definition app.toml --files klasör --icon app.ico --out paket
+```
+
+## Sessiz çalıştırma
+`--install | --repair | --uninstall [--delete-settings]` ve `--silent`. `--delete-settings` yoksa ayarlar korunur. Standart çıktıda tek satır JSON: `{"format":1,"code":…,"notes":[…]}`.
+
+| Kod | Anlamı |
+|---|---|
+| 0 | tamam |
+| 2 | yanlış komut |
+| 10 | kullanıcı vazgeçti |
+| 11 | uygulama açık |
+| 12 | daha yeni sürüm kurulu |
+| 13 | kaldırma yarım, yeniden denenebilir |
+| 14 | güvenlik nedeniyle durdu, hiçbir şey değişmedi |
+| 15 | yükleyici dosyası bozuk |
+| 16 | olmadı, her şey eskisi gibi |
+| 17 | başka bir yükleyici çalışıyor |
+| 18 | kurulu değil |
+| 19 | yarıda kaldı; yükleyici yeniden açılınca toparlar |
+| 3010 | tamam, ama uygulamanın dosyaları yeniden başlatma bekliyor |
+
+Yalnız yükleyicinin kendi dosyası yeniden başlatma bekliyorsa kod 0'dır, dosya `notes` içinde yazılır.
+
+## Tanım dosyası
+Örnek: `sample/karasu-sample.toml`. Tanım **uygulamanın kendi deposunda** durur ve sürümüyle güncellenir.
+
+| Alan | Anlamı |
+|---|---|
+| `id` | değişmez kimlik, `karasu` ile başlar |
+| `name` | görünen ad ve klasör adı. Sonradan değişirse güncelleme reddedilir |
+| `publisher`, `version`, `exe`, `website` | `version`: `26.12.3` veya `26.12.3-trial`; `website` isteğe bağlı |
+| `lock` | uygulamanın açıkken `LockFileEx` ile kilitlediği, ProgramData altındaki dosya |
+| `[[data]]` | ProgramData klasörü: `files`, `settings` (korunabilir), `loaded` (Windows'un tutabileceği sürücü dosyaları). Üst klasör önce yazılır |
+| `[[old-program]]` | eski sürümlerin Program Files klasörü |
+| `[autostart]` | `task`, `arguments`, `old-exe` (eski görevin başlattığı EXE) |
+
+Adlarda `#` bir rakam, `{n}` bir veya daha çok rakamdır. Klasörlerin ilk parçası `karasu` ile başlamalı.
+
+## Karasu DPI nasıl bağlanır
+Karasu DPI'da önce şunlar gerekir:
+1. "Start with Windows" kurulu EXE'yi göstersin (`Program Files\Karasu\Karasu DPI\karasu-dpi.exe`), kopya çıkarmasın. Kurulu EXE `Program Files\KarasuDPI` klasörüne hiçbir şey yazmasın.
+2. Tanım dosyası depoya konsun ve "uygulamanın yazdığı her yol tanımda var mı" testi eklensin. Dosya yerleri değişirse tanım da aynı değişiklikte güncellensin.
+
+Bugünkü dosya listesine göre taslak (`remove.rs`, `2868d1e`):
+```toml
+id = "karasu-dpi"
+name = "Karasu DPI"
+publisher = "Karasu"
+version = "26.12.3"
+exe = "karasu-dpi.exe"
+lock = "KarasuDPI/instance/tray.lock"
+
+[[data]]
+folder = "KarasuDPI"
+files = ["cache.toml", "cache.toml.tmp", "config.toml.tmp", "report-code.tmp"]
+settings = ["config.toml", "config.unreadable.toml", "report-code.txt"]
+
+[[data]]
+folder = "KarasuDPI/bin"
+files = ["autostart.xml"]
+loaded = [
+    "WinDivert.dll", "WinDivert.dll.old-{n}", "WinDivert.dll.{n}.tmp",
+    "WinDivert64.sys", "WinDivert64.sys.old-{n}", "WinDivert64.sys.{n}.tmp",
+]
+
+[[data]]
+folder = "KarasuDPI/logs"
+files = ["karasu-dpi.log.####-##-##"]
+
+[[data]]
+folder = "KarasuDPI/reports"
+files = ["karasu-diag-########-######.txt", "karasu-diag-########-######-{n}.txt"]
+
+[[data]]
+folder = "KarasuDPI/instance"
+files = ["tray.lock", "show-{n}"]
+
+[[old-program]]
+folder = "KarasuDPI"
+files = ["karasu-dpi.exe", "karasu-dpi.exe.new"]
+
+[autostart]
+task = "Karasu DPI"
+arguments = "--autostart"
+old-exe = "KarasuDPI/karasu-dpi.exe"
+```
+Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, README'ler, `docs\TROUBLESHOOTING.md`. AGPL gereği kaynak paketi ayrıca yayımlanır; yükleyicinin kaynağı da.
+
+## Öğrenilenler (denenmiş)
+- Çalışan EXE'nin **klasörü taşınabiliyor**; taşınmanın başarısı "uygulama kapalı" demek değil. Bu yüzden EXE'ye yazma izni istenir (çalışıyorsa hata 32) ve kenara taşındıktan sonra yeniden bakılır.
+- Yalnız öznitelik isteyen tutamaç (`READ_CONTROL | FILE_READ_ATTRIBUTES`) klasörü yerinde **tutmuyor**; `FILE_LIST_DIRECTORY` veya `DELETE` gerekiyor. Karasu DPI'daki `secure::check` açıklaması bu konuda yanlış.
+- Açık bir dosya, silme paylaşımı olsa bile, klasörünün taşınmasını engelliyor.
+- Silinmiş bir alt klasörün tutamacı açıkken üst klasör boş sayılmıyor.
+
+## Sınırlar
+- İmza yok: Windows "bilinmeyen yayıncı" der, Akıllı Uygulama Denetimi açıksa tümden engelleyebilir. Özet bozulmayı yakalar, sahteciliği yakalamaz.
+- Elektrik tam klasörler yer değiştirirken kesilirse uygulama açılmaz; yükleyici yeniden açılınca eski sürüm döner.
+- Kurulu yükleyici kendini kaldırınca `Karasu\Setup\removed-….exe` yeniden başlatmaya kadar kalır.
+- Her kullanıcı kurulu EXE'yi okuyup açık tutabilir ve işi geciktirebilir; hiçbir şey bozulmaz.
+
+## Sırada
+1. Kullanıcının örnek uygulamayla denemesi ve geri bildirimi.
+2. Ayrı onayla gerçek deneme (örnek değil, kaldırılabilir bir sürümle): yönetici izni, kayıt defteri, zamanlanmış görev, yeniden başlatma, yüklü gerçek sürücü dosyasının taşınması.
+3. Karasu DPI'ın bağlanması.

@@ -1,0 +1,15 @@
+id = "karasu-sample"
+name = "Karasu Sample"
+publisher = "Karasu"
+version = "1.0.0"
+exe = "karasu-sample.exe"
+lock = "KarasuSample/instance/app.lock"
+
+[[data]]
+folder = "KarasuSample"
+files = ["cache.txt"]
+settings = ["setting.txt"]
+
+[[data]]
+folder = "KarasuSample/instance"
+files = ["app.lock"]

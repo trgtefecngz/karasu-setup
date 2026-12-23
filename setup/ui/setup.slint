@@ -1,0 +1,180 @@
+import { Kf, Tone, Look, Body, TextButton, Switch } from "theme.slint";
+import { Logo } from "@logo";
+export { Kf }
+
+export enum Page { start, confirm, working, open, result }
+
+export component Setup inherits Window {
+    in property <string> app;
+    in-out property <Page> page;
+    // Above the text and the line under the title.
+    in property <string> heading;
+    in property <string> text;
+    in property <Tone> tone;
+    // Rows of the first page: what and where.
+    in property <[{name: string, value: string}]> facts;
+    in property <[string]> notes;
+    in property <bool> has-settings;
+    in-out property <bool> keep: true;
+    // An empty text hides the button.
+    in property <string> primary;
+    in property <string> secondary;
+    in property <bool> primary-danger;
+    in property <bool> trial;
+    callback first();
+    callback second();
+    callback show-files();
+    // No button of the page before keeps the focus.
+    public function focus-page() { keys.focus(); }
+
+    title: app + " Setup";
+    icon: Logo.app;
+    width: 480px;
+    height: 380px;
+    background: Kf.mica;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape && root.secondary != "" && root.page != Page.working && root.page != Page.start) {
+                root.second();
+                return accept;
+            }
+            reject
+        }
+        VerticalLayout {
+            padding: 8px;
+            canvas := Rectangle {
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: Kf.stroke;
+                background: Kf.canvas;
+                VerticalLayout {
+                    padding: 22px;
+                    padding-bottom: 14px;
+                    spacing: 14px;
+                    HorizontalLayout {
+                        spacing: 14px;
+                        VerticalLayout {
+                            alignment: start;
+                            Image { source: Logo.app; width: 44px; height: 44px; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 3px;
+                            min-height: 44px;
+                            horizontal-stretch: 1;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                if root.page == Page.result || root.page == Page.open : VerticalLayout {
+                                    alignment: center;
+                                    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Kf.tone(root.tone); }
+                                }
+                                Text {
+                                    text: root.heading;
+                                    font-size: 18px;
+                                    font-weight: 600;
+                                    color: Kf.text;
+                                    wrap: word-wrap;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+                    Body { text: root.text; }
+
+                    if root.page == Page.start : Rectangle {
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Kf.stroke;
+                        background: Kf.card;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 8px;
+                            for f in root.facts : HorizontalLayout {
+                                spacing: 10px;
+                                Text { width: 84px; text: f.name; font-size: 12px; color: Kf.text-3; }
+                                Text { text: f.value; font-size: 12px; color: Kf.text; wrap: char-wrap; horizontal-stretch: 1; }
+                            }
+                        }
+                    }
+                    if root.page == Page.confirm && root.has-settings : Rectangle {
+                        height: 58px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Kf.stroke;
+                        background: Kf.card;
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                horizontal-stretch: 1;
+                                Text { text: "Keep my settings"; font-size: 13px; color: Kf.text; }
+                                Text {
+                                    text: root.keep ? "They are there again when you install the app later." : "They are deleted too. This cannot be undone.";
+                                    font-size: 12px;
+                                    color: root.keep ? Kf.text-3 : Kf.warn;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Switch { text: "Keep my settings"; on: root.keep; clicked => { root.keep = !root.keep; } }
+                            }
+                        }
+                    }
+                    if root.page == Page.working || root.page == Page.open : Rectangle {
+                        height: 3px;
+                        border-radius: 1.5px;
+                        background: Kf.track;
+                        clip: true;
+                        Rectangle {
+                            width: 30%;
+                            border-radius: 1.5px;
+                            background: Kf.brand;
+                            x: -self.width + (parent.width + self.width) * mod(animation-tick() / 1500ms, 1.0);
+                        }
+                    }
+                    if root.page == Page.result && root.notes.length > 0 : Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 60px;
+                        border-radius: 10px;
+                        border-width: 1px;
+                        border-color: Kf.stroke;
+                        background: Kf.card-subtle;
+                        clip: true;
+                        flick := Flickable {
+                            x: 12px;
+                            y: 10px;
+                            width: parent.width - 24px;
+                            height: parent.height - 20px;
+                            content-height: rows.preferred-height;
+                            interactive: self.content-height > self.height;
+                            rows := VerticalLayout {
+                                width: flick.width;
+                                alignment: start;
+                                spacing: 6px;
+                                for n in root.notes : Text { text: n; font-size: 12px; color: Kf.text-2; wrap: char-wrap; }
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: root.page == Page.result && root.notes.length > 0 ? 0 : 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.trial : TextButton { text: "Show files"; clicked => { root.show-files(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.secondary != "" : TextButton { text: root.secondary; clicked => { root.second(); } }
+                        if root.primary != "" : TextButton {
+                            text: root.primary;
+                            look: root.primary-danger ? Look.danger : Look.primary;
+                            clicked => { root.first(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -242,6 +242,7 @@ fn a_damaged_package_changes_nothing() {
 }
 
 /// Prepare, then fail or cut off at every step in turn. `check` gets whether the step was hit.
+#[allow(clippy::type_complexity)]
 fn at_every_step(prepare: &dyn Fn(&Rig), work: &dyn Fn(&Rig, &dyn Fn(&str) -> std::io::Result<()>) -> Result<Outcome, Stop>, check: &dyn Fn(&Rig, &str, bool, Option<Result<Outcome, Stop>>, &(Tree, String))) {
     let quiet = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
@@ -522,7 +523,7 @@ fn a_link_in_our_place_ends_it() {
         let before = r.tree();
         assert_eq!(r.remove(false), Err(Stop::Link(at.clone())), "{which}");
         assert_eq!(r.tree(), before, "{which}");
-        if which >= 4 && which <= 6 {
+        if (4..=6).contains(&which) {
             assert_eq!(r.install("1.1.0"), Err(Stop::Link(at)), "{which}");
         }
         assert_eq!(tree(&outside).len(), 5, "{which}");
@@ -602,8 +603,15 @@ fn a_loaded_driver_waits_for_the_restart_and_a_new_installation_does_not_lose_it
     let out = r.remove(false);
     let asked = fs::read_to_string(r.system.folder.join("at-restart.txt")).unwrap_or_default();
     let left: Vec<_> = r.tree().into_iter().filter(|(_, v)| v.is_some()).map(|(p, _)| p).collect();
+    // Installed and removed once more before the restart.
+    r.install("1.0.0").unwrap();
+    let again = r.remove(false);
     stop(p);
-    let out = out.unwrap();
+    let (out, again) = (out.unwrap(), again.unwrap());
+    let [Note::AtRestart(moved)] = &again.notes[..] else { panic!("{again:?}") };
+    let name = moved.file_name().unwrap().to_str().unwrap();
+    assert_eq!(name.matches(".old-").count(), 1, "{name}");
+    assert!(moved.exists() && again.restart && !again.partial);
     assert!(out.restart && !out.partial, "{out:?}");
     assert_eq!(out.notes, [Note::AtRestart(left[0].clone())]);
     assert_eq!(left.len(), 1);
