@@ -43,21 +43,48 @@ pub extern "system" fn DllMain(m: isize, why: u32, _: usize) -> i32 {
     1
 }`);
   execFileSync('rustc', ['--crate-type', 'cdylib', '-C', 'target-feature=+crt-static', '-o', path.join(plant, 'plant.dll'), path.join(plant, 'plant.rs')], { stdio: 'pipe' });
-  const names = ['cryptbase', 'cryptsp', 'bcrypt', 'bcryptprimitives', 'rsaenh', 'uxtheme', 'dwmapi', 'propsys', 'version',
+  // The first ones are what the window really loads: by name at the start (dwmapi) or later.
+  const late = ['dwmapi', 'uxtheme', 'kernel.appcore', 'dataexchange', 'twinapi.appcore', 'explorerframe', 'powrprof', 'umpdc', 'textinputframework'];
+  const names = [...late, 'cryptbase', 'cryptsp', 'bcrypt', 'bcryptprimitives', 'rsaenh', 'uxtheme', 'dwmapi', 'propsys', 'version',
     'winmm', 'profapi', 'textshaping', 'userenv', 'dxgi', 'd3d11', 'dcomp', 'oleacc', 'wintypes', 'coremessaging', 'coreuicomponents',
     'textinputframework', 'windows.storage', 'linkinfo', 'ntshrui', 'cscapi', 'apphelp', 'wldp', 'iertutil', 'secur32', 'sspicli',
-    'comctl32', 'opengl32', 'uiautomationcore', 'winspool.drv', 'windowscodecs', 'twinapi.appcore', 'ntmarta', 'dwrite', 'srvcli', 'netutils'];
+    'comctl32', 'shcore', 'dbghelp', 'opengl32', 'uiautomationcore', 'winspool.drv', 'windowscodecs', 'twinapi.appcore', 'ntmarta', 'dwrite', 'srvcli', 'netutils'];
   const target = path.join(plant, 'setup.exe');
   fs.copyFileSync(exe('1.0.0'), target);
   for (const n of names) fs.copyFileSync(path.join(plant, 'plant.dll'), path.join(plant, n.includes('.drv') ? n : `${n}.dll`));
-  // The sample app has no such protection: it shows that the planted files would be loaded.
-  const bare = path.join(tmp, 'bare');
-  fs.cpSync(plant, bare, { recursive: true });
-  fs.copyFileSync(path.join(root, 'target', 'release', 'karasu-sample.exe'), path.join(bare, 'sample.exe'));
-  spawnSync(path.join(bare, 'sample.exe'), [], { timeout: 3000 });
-  const taken = fs.readdirSync(bare).filter(f => f.endsWith('.loaded'));
+  // The sample app has no such protection. It shows that the planted files work: one it names
+  // itself keeps it from starting, one that is loaded later leaves its mark.
+  const taken = (await Promise.all(late.map(async n => {
+    const bare = path.join(tmp, 'bare', n);
+    fs.mkdirSync(bare, { recursive: true });
+    fs.copyFileSync(path.join(root, 'target', 'release', 'karasu-sample.exe'), path.join(bare, 'sample.exe'));
+    fs.copyFileSync(path.join(plant, 'plant.dll'), path.join(bare, `${n}.dll`));
+    const p = spawn(path.join(bare, 'sample.exe'), [], { stdio: 'ignore' });
+    const gone = new Promise(r => p.on('exit', r));
+    for (let i = 0; i < 40 && p.exitCode === null; i++) await sleep(100);
+    const mark = fs.existsSync(path.join(bare, `${n}.dll.loaded`)) ? 'loaded' : p.exitCode === null ? '' : 'not started';
+    p.kill();
+    await gone;
+    return mark && `${n} (${mark})`;
+  }))).filter(Boolean);
+  console.log('taken without protection:', taken.join(', '));
   assert.ok(taken.length > 0, 'the planted files do not work');
-  console.log('loaded without protection:', taken.length);
+  // And one that is asked for by name later: it leaves its mark, unless `main` began as ours does.
+  const ask = path.join(tmp, 'ask');
+  fs.mkdirSync(ask);
+  fs.copyFileSync(path.join(plant, 'plant.dll'), path.join(ask, 'cryptbase.dll'));
+  fs.writeFileSync(path.join(ask, 'ask.rs'), `
+#[link(name = "kernel32")] extern "system" { fn SetDefaultDllDirectories(f: u32) -> i32; fn LoadLibraryA(n: *const u8) -> isize; }
+fn main() { unsafe {
+    if std::env::args().len() > 1 { SetDefaultDllDirectories(0x800); }
+    LoadLibraryA(b"cryptbase.dll\\0".as_ptr());
+} }`);
+  execFileSync('rustc', ['-o', path.join(ask, 'ask.exe'), path.join(ask, 'ask.rs')], { stdio: 'pipe' });
+  const mark = path.join(ask, 'cryptbase.dll.loaded');
+  spawnSync(path.join(ask, 'ask.exe'), ['safe']);
+  assert.ok(!fs.existsSync(mark));
+  spawnSync(path.join(ask, 'ask.exe'));
+  assert.ok(fs.existsSync(mark));
   assert.equal(run(target, ['--install', '--silent']).code, 0);
   assert.equal(run(target, ['--shots', path.join(plant, 'shots')]).code, 0);
   assert.deepEqual(fs.readdirSync(plant).filter(f => f.endsWith('.loaded')), []);
