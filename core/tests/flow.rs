@@ -1086,7 +1086,7 @@ fn a_changed_program_is_not_opened() {
 }
 
 #[test]
-fn the_key_is_never_written_to_the_pc() {
+fn the_key_is_in_neither_the_list_nor_the_journal() {
     let r = rig();
     let mut d = definition("1.0.0");
     d.open_when_done = true;

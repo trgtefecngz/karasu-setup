@@ -21,7 +21,7 @@ pub struct Definition {
     pub lock: Option<String>,
     /// The finished page offers to open the app. Only for an app that needs administrator rights
     /// itself, because it is started with those of the setup. Read from the package alone and
-    /// never written to the PC, see `Manifest::stored`.
+    /// never written to `installed.json` or the journal, see `Manifest::stored`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_when_done: bool,
     /// Folders in ProgramData, each parent before the folders in it.
