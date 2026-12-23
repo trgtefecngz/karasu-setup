@@ -24,6 +24,10 @@ pub struct Definition {
     /// never written to `installed.json` or the journal, see `Manifest::stored`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_when_done: bool,
+    /// Mutexes that versions from before the lock hold while they run: `Global\Karasu…`. Read
+    /// from the package alone, like `open-when-done`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub old_mutex: Vec<String>,
     /// Folders in ProgramData, each parent before the folders in it.
     #[serde(default)]
     pub data: Vec<Folder>,
@@ -163,6 +167,11 @@ impl Definition {
                 }
             }
         }
+        for m in &self.old_mutex {
+            let ours = m.strip_prefix(r"Global\")
+                .is_some_and(|n| safe_name(n) && n.to_ascii_lowercase().starts_with("karasu"));
+            ensure(ours, &format!(r"old-mutex: {m} is not like Global\Karasu…"))?;
+        }
         if let Some(lock) = &self.lock {
             let known = lock.rsplit_once('/').is_some_and(|(dir, name)| {
                 self.data.iter().any(|f| f.folder == dir && f.kind(name) == Kind::Plain)
@@ -204,6 +213,7 @@ pub(crate) mod tests {
             website: None,
             lock: Some("KarasuTest/instance/app.lock".into()),
             open_when_done: false,
+            old_mutex: vec![],
             data: vec![
                 folder("KarasuTest", &["cache.toml"], &["config.toml"], &[]),
                 folder("KarasuTest/bin", &[], &[], &["driver.sys", "driver.sys.old-{n}"]),
@@ -264,6 +274,15 @@ pub(crate) mod tests {
             let mut d = sample();
             change(&mut d);
             assert!(d.check().is_err(), "{i}");
+        }
+    }
+
+    #[test]
+    fn a_mutex_of_an_earlier_version_is_one_of_ours() {
+        let with = |name: &str| Definition { old_mutex: vec![name.into()], ..sample() }.check();
+        assert_eq!(with(r"Global\KarasuDPI"), Ok(()));
+        for bad in ["", "KarasuDPI", r"Global\", r"Global\Other", r"Local\KarasuDPI", r"global\KarasuDPI", r"Global\Karasu\x"] {
+            assert!(with(bad).is_err(), "{bad}");
         }
     }
 }

@@ -12,7 +12,8 @@ use std::cmp::Ordering;
 use std::fs::File;
 use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_WRITE,
 };
@@ -169,20 +170,39 @@ pub(crate) fn lock_app(job: &Job, m: &Manifest) -> Result<Option<File>> {
 
 /// Is the app open? For the page that waits until it is closed. It looks for the same signs an
 /// installation or a removal stops at, or the page would go on while they still refuse.
-pub fn app_is_open(job: &Job, m: &Manifest, removing: bool) -> bool {
+pub fn app_is_open(job: &Job, m: &Manifest) -> bool {
     // The installed version may have its lock and its programs elsewhere than the one we bring.
     let there = installed(job, &m.definition.id).ok().flatten();
-    let m = there.as_ref().unwrap_or(m);
-    // A removal also waits for a program of an earlier version, which may not know the lock.
+    let list = there.as_ref().unwrap_or(m);
+    matches!(lock_app(job, list), Err(Stop::AppOpen)) || still_runs(job, list, m)
+}
+
+/// The signs of an open app besides its lock, the same for every work and for the waiting page:
+/// a program of the installed version or of an earlier one, which may not know the lock, and the
+/// mutexes earlier versions held. `list` is the installed version, or `brought` without one.
+pub(crate) fn still_runs(job: &Job, list: &Manifest, brought: &Manifest) -> bool {
     let earlier = |f: &Folder| {
         let path = job.places.program(&f.folder);
         let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
         let names: Vec<String> = entries.filter_map(|e| e.file_name().into_string().ok()).collect();
         files::runs(&path, names.iter().map(String::as_str))
     };
-    matches!(lock_app(job, m), Err(Stop::AppOpen))
-        || files::runs(&job.places.app(&m.definition), paths(m))
-        || (removing && m.definition.old_program.iter().any(earlier))
+    files::runs(&job.places.app(&list.definition), paths(list))
+        || list.definition.old_program.iter().chain(&brought.definition.old_program).any(earlier)
+        || brought.definition.old_mutex.iter().any(|m| mutex_there(m))
+}
+
+/// Does anybody have a mutex of this name? One we may not open is there all the same.
+fn mutex_there(name: &str) -> bool {
+    // SAFETY: a NUL-terminated name; a handle we get is closed at once.
+    unsafe {
+        let handle = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, wide(name).as_ptr());
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED as i32);
+        }
+        CloseHandle(handle);
+        true
+    }
 }
 
 /// The folders down to the Start menu, held in their place. An error when one is a link.
@@ -296,7 +316,7 @@ fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Resu
     for f in [&app, &own] {
         files::hold(f, &job.places.rules, false)?;
     }
-    if files::runs(&app, paths(old.as_ref().unwrap_or(new))) {
+    if still_runs(job, old.as_ref().unwrap_or(new), new) {
         return Err(Stop::AppOpen);
     }
     enough_space(job, (new.size() + source.package.len() as u64) * 2)?;

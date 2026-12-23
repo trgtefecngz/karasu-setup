@@ -140,8 +140,8 @@ impl Setup {
         has_settings(&self.job(), &self.manifest)
     }
 
-    fn app_is_open(&self, task: Task) -> bool {
-        install::app_is_open(&self.job(), &self.manifest, matches!(task, Task::Remove { .. }))
+    fn app_is_open(&self) -> bool {
+        install::app_is_open(&self.job(), &self.manifest)
     }
 
     /// `run`, but an open app is not the end of it: waits until it is closed and goes on by
@@ -160,7 +160,7 @@ impl Setup {
                 if !waiting.load(Relaxed) {
                     return done;
                 }
-                if !self.app_is_open(task) {
+                if !self.app_is_open() {
                     break;
                 }
             }
@@ -173,7 +173,7 @@ impl Setup {
     pub fn offers_open(&self, task: Task, done: &Result<Outcome, Stop>) -> bool {
         self.manifest.definition.open_when_done
             && !matches!(task, Task::Remove { .. })
-            && code(done.as_ref()) == Code::Done
+            && done.as_ref().is_ok_and(|o| o.whole(&self.places))
     }
 
     pub fn open_app(&self) -> Result<(), Stop> {
@@ -204,6 +204,9 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::fs::{self, File};
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use karasu_setup_core::Note;
     use std::path::Path;
     use std::time::Instant;
 
@@ -221,6 +224,7 @@ mod tests {
             website: None,
             lock: Some(format!("KarasuTest/{lock}/app.lock")),
             open_when_done: true,
+            old_mutex: vec![],
             data: vec![
                 folder("KarasuTest", &[]),
                 folder("KarasuTest/instance", &["app.lock"]),
@@ -312,6 +316,48 @@ mod tests {
     }
 
     #[test]
+    fn every_work_waits_for_the_signs_of_an_earlier_version() {
+        let t = tempfile::tempdir().unwrap();
+        let name = format!(r"Global\KarasuTest-window-{}", std::process::id());
+        let mut d = definition("1.0.0", "instance");
+        d.old_mutex = vec![name.clone()];
+        let s = setup(t.path(), d);
+        let old = s.places.program("KarasuTest").join("karasu-test.exe");
+        let program = || {
+            fs::create_dir_all(old.parent().unwrap()).unwrap();
+            fs::copy(r"C:\Windows\System32\PING.EXE", &old).unwrap();
+            std::process::Command::new(&old)
+                .args(["-n", "60", "127.0.0.1"])
+                .current_dir(r"C:\Windows\System32")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let end = |mut p: std::process::Child| {
+            p.kill().unwrap();
+            p.wait().unwrap();
+        };
+        // The first installation, the same again, and a repair.
+        for task in [Task::Install, Task::Install, Task::Repair] {
+            close_later(&s, task, program(), end);
+        }
+        for task in [Task::Install, Task::Repair, REMOVE] {
+            close_later(&s, task, mutex(&name), drop);
+        }
+    }
+
+    /// A mutex as an earlier version holds it, until it is dropped.
+    fn mutex(name: &str) -> OwnedHandle {
+        let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: a NUL-terminated name; the new handle is owned by the value returned.
+        unsafe {
+            let handle = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+            assert!(!handle.is_null());
+            OwnedHandle::from_raw_handle(handle)
+        }
+    }
+
+    #[test]
     fn the_waiting_can_be_given_up() {
         let t = tempfile::tempdir().unwrap();
         let s = setup(t.path(), definition("1.0.0", "instance"));
@@ -340,6 +386,9 @@ mod tests {
             Err(Stop::AppOpen),
             Err(Stop::Failed { what: "x".into(), why: "y".into() }),
             Err(Stop::Unfinished { what: "x".into(), why: "y".into() }),
+            Ok(Outcome { notes: vec![Note::StartsOld], ..Outcome::default() }),
+            Ok(Outcome { notes: vec![Note::StartLost], ..Outcome::default() }),
+            Ok(Outcome { notes: vec![Note::InUse("x".into())], ..Outcome::default() }),
         ] {
             assert!(!s.offers_open(Task::Install, &bad), "{bad:?}");
         }

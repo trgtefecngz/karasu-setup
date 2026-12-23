@@ -3,7 +3,7 @@
 
 use karasu_setup_core::autostart::task_xml;
 use karasu_setup_core::definition::{Autostart, Definition, Folder};
-use karasu_setup_core::install::{install, state, Source, State};
+use karasu_setup_core::install::{app_is_open, install, repair, state, Source, State};
 use karasu_setup_core::open::open;
 use karasu_setup_core::package::{build, Package};
 use karasu_setup_core::places::Places;
@@ -15,6 +15,10 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
+use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -39,6 +43,7 @@ fn definition(version: &str) -> Definition {
         website: Some("https://example.com/".into()),
         lock: Some("KarasuTest/instance/app.lock".into()),
         open_when_done: false,
+        old_mutex: vec![],
         data: vec![
             folder("KarasuTest", &["cache.toml"], &["config.toml"], &[]),
             folder("KarasuTest/bin", &[], &[], &["driver.sys", "driver.sys.old-{n}"]),
@@ -874,7 +879,7 @@ fn the_installed_setup_writes_its_lost_list_anew() {
     fs::write(r.setup("karasu-test/installed.json"), "{").unwrap();
     assert_eq!(r.state(), None);
     let bytes = package("1.0.0");
-    karasu_setup_core::install::repair(&r.job(&go), &Source { package: &bytes, setup: None }).unwrap();
+    repair(&r.job(&go), &Source { package: &bytes, setup: None }).unwrap();
     r.is_whole("1.0.0");
 }
 
@@ -1090,18 +1095,19 @@ fn the_key_is_in_neither_the_list_nor_the_journal() {
     let r = rig();
     let mut d = definition("1.0.0");
     d.open_when_done = true;
+    d.old_mutex = vec![r"Global\KarasuTest-never".into()];
     let bytes = build(d, &[("karasu-test.exe".into(), b"app 1.0.0".to_vec())]).unwrap();
     assert!(Package::open(&bytes).unwrap().manifest.definition.open_when_done);
     let kept = || {
         let list = fs::read_to_string(r.setup("karasu-test/installed.json")).unwrap();
-        assert!(!list.contains("open"), "{list}");
+        assert!(!list.contains("open") && !list.contains("mutex"), "{list}");
         fs::metadata(r.setup("karasu-test/installed.json")).unwrap().modified().unwrap()
     };
     // Also not into the journal of a work that is cut off.
     let cut = |name: &str| {
         if name == "commit" {
             let journal = fs::read_to_string(r.setup("state/karasu-test/journal.json")).unwrap();
-            assert!(!journal.contains("open_when") && !journal.contains("open-when"), "{journal}");
+            assert!(!journal.contains("open_when") && !journal.contains("open-when") && !journal.contains("mutex"), "{journal}");
         }
         Ok(())
     };
@@ -1114,4 +1120,162 @@ fn the_key_is_in_neither_the_list_nor_the_journal() {
     };
     install(&r.job(&rewrite), &Source { package: &bytes, setup: None }).unwrap();
     assert_eq!(kept(), first);
+}
+
+/// A mutex with these rights, as an earlier version holds it.
+fn mutex(name: &str, sddl: &str) -> OwnedHandle {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // SAFETY: NUL-terminated texts, a valid out pointer, and a new handle owned by the result.
+    unsafe {
+        let mut sd = std::ptr::null_mut();
+        if !sddl.is_empty() {
+            assert!(ConvertStringSecurityDescriptorToSecurityDescriptorW(wide(sddl).as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()) != 0);
+        }
+        let rights = SECURITY_ATTRIBUTES { nLength: size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: sd, bInheritHandle: 0 };
+        let handle = CreateMutexW(&rights, 0, wide(name).as_ptr());
+        assert!(!handle.is_null());
+        OwnedHandle::from_raw_handle(handle)
+    }
+}
+
+/// A package whose definition names the mutex of earlier versions.
+fn with_mutex(version: &str, name: &str) -> Vec<u8> {
+    let mut d = definition(version);
+    d.old_mutex = vec![name.into()];
+    build(d, &[("karasu-test.exe".into(), format!("app {version}").into_bytes())]).unwrap()
+}
+
+#[test]
+fn the_mutex_of_an_earlier_version_means_the_app_is_open() {
+    let name = format!(r"Global\KarasuTest-flow-{}", std::process::id());
+    // Also one we are not let in to: here only Windows itself is.
+    for sddl in ["", "D:(A;;GA;;;SY)"] {
+        let r = rig();
+        let (one, two) = (with_mutex("1.0.0", &name), with_mutex("1.1.0", &name));
+        let brought = Package::open(&two).unwrap();
+        let go_on = |bytes: &[u8]| install(&r.job(&go), &Source { package: bytes, setup: Some(b"setup") });
+        let held = mutex(&name, sddl);
+        assert_eq!(go_on(&one), Err(Stop::AppOpen), "first installation {sddl}");
+        assert!(app_is_open(&r.job(&go), &brought.manifest));
+        drop(held);
+        assert!(!app_is_open(&r.job(&go), &brought.manifest));
+        go_on(&one).unwrap();
+        let before = r.all();
+        let held = mutex(&name, sddl);
+        assert_eq!(go_on(&two), Err(Stop::AppOpen), "update {sddl}");
+        assert_eq!(repair(&r.job(&go), &Source { package: &one, setup: None }), Err(Stop::AppOpen), "repair {sddl}");
+        // The installed setup brings the name in its package.
+        let own = Package::open(&one).unwrap();
+        assert_eq!(remove(&r.job(&go), ID, Some(&own), false), Err(Stop::AppOpen), "removal {sddl}");
+        assert_eq!(r.all(), before);
+        drop(held);
+        go_on(&two).unwrap();
+    }
+}
+
+#[test]
+fn a_running_program_of_an_earlier_version_means_the_app_is_open() {
+    let r = rig();
+    let old = r.places.program_files.join("KarasuTest").join("karasu-test.exe");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    let brought = package("1.1.0");
+    let brought = Package::open(&brought).unwrap();
+    // It holds no lock and no mutex; the first installation, an update and a repair.
+    let p = running(&old);
+    let first = (r.install("1.0.0"), app_is_open(&r.job(&go), &brought.manifest));
+    stop(p);
+    assert_eq!(first, (Err(Stop::AppOpen), true));
+    fs::remove_file(&old).unwrap();
+    r.install("1.0.0").unwrap();
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    let p = running(&old);
+    let before = r.tree();
+    let same = package("1.0.0");
+    let got = (r.install("1.1.0"), repair(&r.job(&go), &Source { package: &same, setup: None }), app_is_open(&r.job(&go), &brought.manifest));
+    let unchanged = r.tree() == before;
+    stop(p);
+    assert_eq!((got, unchanged), ((Err(Stop::AppOpen), Err(Stop::AppOpen), true), true));
+    r.install("1.1.0").unwrap();
+    assert!(!old.exists());
+}
+
+/// Every outcome here comes from a real installation.
+#[test]
+fn only_a_wholly_finished_installation_is_offered_to_be_opened() {
+    let old_copy = |r: &Rig, user: &str| {
+        let old = r.write(r.places.program_files.join("KarasuTest").join("karasu-test.exe"), "26.12.2");
+        r.system.create_task("Karasu Test", &task_xml(&definition("1.0.0"), &old, user), Path::new("")).unwrap();
+        old
+    };
+    // Done, with a file of the user's that stays, and with the old installed setup left to the restart.
+    let r = rig();
+    let out = r.install("1.0.0").unwrap();
+    assert!(out.whole(&r.places), "{out:?}");
+    r.write(r.app("mine.txt"), "mine");
+    let p = running(&r.setup("karasu-test/setup.exe"));
+    let out = r.install("1.1.0");
+    stop(p);
+    let out = out.unwrap();
+    assert!(out.notes.iter().any(|n| matches!(n, Note::AtRestart(_))), "{out:?}");
+    assert!(out.notes.iter().any(|n| matches!(n, Note::Unknown(_))), "{out:?}");
+    assert!(out.whole(&r.places), "{out:?}");
+
+    // A file of the old version is held.
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let held = std::cell::RefCell::new(None);
+    let hold = |n: &str| {
+        if n == "delete the old app" {
+            let old = r.tree().into_keys().find(|p| p.ends_with("old/gone.txt")).unwrap();
+            held.replace(Some(File::options().read(true).share_mode(1).open(old).unwrap()));
+        }
+        Ok(())
+    };
+    let out = r.install_with("1.1.0", &hold).unwrap();
+    assert!(out.notes.iter().any(|n| matches!(n, Note::InUse(_))), "{out:?}");
+    assert!(!out.whole(&r.places), "{out:?}");
+
+    // Windows still starts the old version.
+    let r = rig();
+    old_copy(&r, "PC\\someone");
+    let out = r.install("1.0.0").unwrap();
+    assert_eq!(out.notes, [Note::StartsOld]);
+    assert!(!out.whole(&r.places));
+
+    // The task cannot be made any more.
+    let r = rig();
+    old_copy(&r, SID);
+    cut_at(&r, "1.0.0", "make the new task");
+    let deaf = Deaf(&r.system, Cell::new(true));
+    let bytes = package("1.1.0");
+    let job = Job { places: &r.places, system: &deaf, before: &go };
+    let out = install(&job, &Source { package: &bytes, setup: Some(b"setup") }).unwrap();
+    assert!(out.notes.contains(&Note::StartLost), "{out:?}");
+    assert!(!out.whole(&r.places));
+
+    // The old copy is in a folder we do not trust, so it stays.
+    let r = rig();
+    let elsewhere = r.dir.path().join("elsewhere");
+    r.write(elsewhere.join("karasu-test.exe"), "26.12.2");
+    junction(&r.places.program_files.join("KarasuTest"), &elsewhere);
+    let out = r.install("1.0.0").unwrap();
+    assert!(out.notes.iter().any(|n| matches!(n, Note::Foreign(_))), "{out:?}");
+    assert!(!out.whole(&r.places));
+}
+
+#[test]
+fn a_folder_the_app_moved_aside_is_named_and_stays() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    r.used();
+    let aside = r.write(r.places.program_data.join("karasutest.UNTRUSTED-17").join("config.toml"), "theirs");
+    let inner = r.write(r.data("bin.untrusted-18").join("driver.sys"), "theirs");
+    r.write(r.places.program_data.join("KarasuTestOther.untrusted-1").join("x"), "another app");
+    let out = r.remove(false).unwrap();
+    let named = |p: &Path| out.notes.iter().any(|n| matches!(n, Note::Foreign(x) | Note::Unknown(x) if x == p));
+    assert!(named(aside.parent().unwrap()) && named(inner.parent().unwrap()), "{out:?}");
+    assert_eq!(out.notes.len(), 2, "{out:?}");
+    assert!(!out.partial);
+    assert_eq!(fs::read_to_string(aside).unwrap(), "theirs");
+    assert_eq!(fs::read_to_string(inner).unwrap(), "theirs");
 }

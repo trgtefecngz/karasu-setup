@@ -85,6 +85,22 @@ pub struct Outcome {
     pub restart: bool,
 }
 
+impl Outcome {
+    /// Is everything done, so that no earlier version can still run or start? Only then is the new
+    /// one offered to be opened.
+    pub fn whole(&self, places: &places::Places) -> bool {
+        let setup = places.setup();
+        !self.partial
+            && !self.restart
+            && self.notes.iter().all(|n| match n {
+                Note::Unknown(_) => true,
+                // Left over from a setup of ours, not from the app.
+                Note::AtRestart(p) | Note::Stays(p) => p.starts_with(&setup),
+                Note::InUse(_) | Note::Foreign(_) | Note::StartsOld | Note::StartLost => false,
+            })
+    }
+}
+
 /// What surrounds the work: where it happens and what a test wants to go wrong.
 pub struct Job<'a> {
     pub places: &'a places::Places,

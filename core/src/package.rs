@@ -62,6 +62,7 @@ impl Manifest {
     pub(crate) fn stored(&self) -> Manifest {
         let mut m = self.clone();
         m.definition.open_when_done = false;
+        m.definition.old_mutex.clear();
         m
     }
 

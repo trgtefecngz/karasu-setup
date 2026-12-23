@@ -19,6 +19,8 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 tempfile = "3"
+# For the mutex a test holds.
+windows-sys = { version = "0.61", features = ["Win32_Security", "Win32_System_Threading"] }
 
 [build-dependencies]
 embed-resource = "3"

@@ -151,15 +151,25 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
         }
     }
     let programs: Vec<Held> = programs.into_iter().rev().map(|(_, held)| held).collect();
+    // What the app moved out of its way beside a data folder is told, and never touched. Inside
+    // one of our data folders it is named anyway, as something that is not ours.
+    for f in d.data.iter().filter(|f| !f.folder.contains('/')) {
+        let prefix = format!("{}.untrusted-", f.folder.to_ascii_lowercase());
+        let beside = std::fs::read_dir(&job.places.program_data).into_iter().flatten().flatten();
+        let mut found: Vec<PathBuf> = beside
+            .filter(|e| e.file_name().to_string_lossy().to_ascii_lowercase().starts_with(&prefix))
+            .map(|e| e.path())
+            .collect();
+        found.sort();
+        out.notes.extend(found.into_iter().map(Note::Foreign));
+    }
     let app = job.places.app(d);
     files::hold(&app, &job.places.rules, false)?;
     files::hold(&job.places.own(id), &job.places.rules, false)?;
     let _menu = install::menu(job)?;
     let link = install::link(job, d)?;
-    if files::runs(&app, paths(&list)) || programs.iter().any(|p| {
-        let names: Vec<_> = p.files.iter().filter_map(|(f, _)| f.file_name()?.to_str()).collect();
-        files::runs(&p.path, names.into_iter())
-    }) {
+    let brought = package.map(|p| &p.manifest).filter(|m| m.definition.id == id);
+    if install::still_runs(job, &list, brought.unwrap_or(&list)) {
         return Err(Stop::AppOpen);
     }
 

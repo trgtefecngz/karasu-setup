@@ -44,6 +44,7 @@ fn the_app_starts_as_an_elevated_start_would_start_it() {
         website: None,
         lock: Some("KarasuTest/instance/app.lock".into()),
         open_when_done: true,
+        old_mutex: vec![],
         data: ["KarasuTest", "KarasuTest/instance"]
             .map(|f| Folder { folder: f.into(), files: vec!["app.lock".into()], ..Folder::default() })
             .into(),
