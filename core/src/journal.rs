@@ -18,8 +18,12 @@ pub enum Phase {
     Committed,
 }
 
+/// More only together with a change that an older setup must not touch.
+pub const FORMAT: u32 = 1;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Journal {
+    pub format: u32,
     pub phase: Phase,
     pub new: Manifest,
     pub old: Option<Manifest>,
@@ -31,6 +35,15 @@ pub struct Journal {
     pub mark: String,
     pub registry: Option<Values>,
     pub shortcut: Option<Vec<u8>>,
+    /// "Start with Windows" is being turned to the new version: whose it is.
+    pub start: Option<String>,
+}
+
+pub enum Found {
+    Nothing,
+    Journal(Box<Journal>),
+    /// Not to be understood, for example after damage to the disk.
+    Unreadable,
 }
 
 impl Journal {
@@ -40,19 +53,27 @@ impl Journal {
         files::replace(&path, &text).map_err(on(&path, "write"))
     }
 
-    pub fn load(work: &Path) -> Result<Option<Journal>> {
+    pub fn load(work: &Path) -> Result<Found> {
         let path = work.join(NAME);
         let text = match std::fs::read(&path) {
             Ok(t) => t,
-            Err(e) if files::missing(&e) => return Ok(None),
+            Err(e) if files::missing(&e) => return Ok(Found::Nothing),
             Err(e) => return Err(on(&path, "read")(e)),
         };
-        let unfinished = |why: String| Stop::Unfinished { what: "read the journal".into(), why };
-        let j: Journal = serde_json::from_slice(&text).map_err(|e| unfinished(e.to_string()))?;
-        j.new.check().map_err(unfinished)?;
-        j.old.as_ref().map_or(Ok(()), Manifest::check).map_err(unfinished)?;
+        let Ok(any) = serde_json::from_slice::<serde_json::Value>(&text) else {
+            return Ok(Found::Unreadable);
+        };
+        if any["format"].as_u64().is_some_and(|f| f > u64::from(FORMAT)) {
+            return Err(Stop::Unfinished {
+                what: "read what an earlier setup left".into(),
+                why: "a newer setup has to finish its work; start that one".into(),
+            });
+        }
         let hex = |s: &str| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit());
-        hex(&j.mark).then_some(Some(j)).ok_or_else(|| unfinished("mark".into()))
+        let good = serde_json::from_value::<Journal>(any).ok().filter(|j| {
+            j.new.check().is_ok() && j.old.as_ref().is_none_or(|o| o.check().is_ok()) && hex(&j.mark)
+        });
+        Ok(good.map_or(Found::Unreadable, |j| Found::Journal(Box::new(j))))
     }
 
     pub fn folder(&self, work: &Path, what: &str) -> std::path::PathBuf {

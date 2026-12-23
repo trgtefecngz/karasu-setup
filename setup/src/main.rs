@@ -69,17 +69,7 @@ fn main() {
     if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } == 0 {
         std::process::exit(Code::Failed as i32);
     }
-    // The user's programs can set these for us, and some of them end or steer the interface.
-    let ours: Vec<_> = std::env::vars_os()
-        .map(|(name, _)| name)
-        .filter(|n| {
-            let n = n.to_string_lossy().to_ascii_uppercase();
-            n.starts_with("SLINT_") || n.starts_with("WINIT_") || n.starts_with("RUST_")
-        })
-        .collect();
-    for name in ours {
-        std::env::remove_var(name);
-    }
+    karasu_setup_core::places::clean_environment();
     // A folder in use as the current one cannot be deleted.
     let _ = std::env::set_current_dir(karasu_setup_core::places::system_dir());
 

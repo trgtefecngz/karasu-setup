@@ -83,4 +83,8 @@ PRODUCTVERSION {numbers},0
     // The DLLs the exe names come from System32 only, not from the folder it was downloaded to.
     // `main` does the same for those that are loaded later.
     println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    // One function of advapi32.dll lives in CRYPTBASE.dll. Windows would look for that one beside
+    // the exe before `main`, in spite of the flag. Found in Karasu DPI.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:advapi32.dll");
+    println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }

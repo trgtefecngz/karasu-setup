@@ -6,34 +6,16 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
-use windows_sys::Win32::UI::Shell::{
-    FOLDERID_CommonPrograms, FOLDERID_ProgramData, FOLDERID_ProgramFiles, SHGetKnownFolderPath,
-    KF_FLAG_DEFAULT,
-};
 
 pub struct Places {
     pub program_files: PathBuf,
     pub program_data: PathBuf,
     pub start_menu: PathBuf,
+    /// From here down to the Start menu every folder has to be a real one.
+    pub start_menu_top: PathBuf,
     pub rules: Rules,
     /// How long a folder may be busy, with a virus scanner for example, before we give up.
     pub patience: Duration,
-}
-
-fn known(id: *const windows_sys::core::GUID) -> io::Result<PathBuf> {
-    let mut text = std::ptr::null_mut();
-    // SAFETY: a valid folder id and out pointer; the text ends with NUL and is freed as documented.
-    unsafe {
-        let code = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT as u32, std::ptr::null_mut(), &mut text);
-        let path = if code == 0 && !text.is_null() {
-            let len = (0..).take_while(|&i| *text.add(i) != 0).count();
-            Ok(PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(text, len))))
-        } else {
-            Err(io::Error::from_raw_os_error(code))
-        };
-        windows_sys::Win32::System::Com::CoTaskMemFree(text.cast());
-        path
-    }
 }
 
 /// The Windows folder. Not from the environment, which the user's programs can change.
@@ -52,15 +34,20 @@ pub fn system_dir() -> PathBuf {
 }
 
 impl Places {
-    /// The folders of this PC.
-    pub fn real() -> io::Result<Places> {
-        Ok(Places {
-            program_files: known(&FOLDERID_ProgramFiles)?,
-            program_data: known(&FOLDERID_ProgramData)?,
-            start_menu: known(&FOLDERID_CommonPrograms)?,
+    /// The folders of this PC, on the drive Windows is on, as the apps have them. Windows' own
+    /// way to ask for them (`SHGetKnownFolderPath`) goes by the environment.
+    pub fn real() -> Places {
+        let windows = windows_dir();
+        let drive = windows.ancestors().last().unwrap_or(&windows).to_path_buf();
+        let data = drive.join("ProgramData");
+        Places {
+            program_files: drive.join("Program Files"),
+            start_menu: join(&data, "Microsoft/Windows/Start Menu/Programs"),
+            start_menu_top: data.clone(),
+            program_data: data,
             rules: RULES,
             patience: Duration::from_secs(3),
-        })
+        }
     }
 
     /// Everything below one folder that belongs to the user.
@@ -68,7 +55,8 @@ impl Places {
         let places = Places {
             program_files: root.join("Program Files"),
             program_data: root.join("ProgramData"),
-            start_menu: root.join("Start Menu"),
+            start_menu: join(root, "Start Menu/Programs"),
+            start_menu_top: root.join("Start Menu"),
             rules: crate::secure::ANY,
             patience: Duration::from_millis(300),
         };
@@ -108,6 +96,28 @@ impl Places {
     pub fn program(&self, folder: &str) -> PathBuf {
         join(&self.program_files, folder)
     }
+}
+
+/// Replace the environment by the little Windows itself needs. Programs without administrator
+/// rights can set these variables for us, and parts of Windows look for folders in them.
+pub fn clean_environment() {
+    let names: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
+    for name in names {
+        // The current folder of each drive, such as `=C:`, cannot be set this way.
+        if !name.is_empty() && !name.to_string_lossy().contains('=') {
+            std::env::remove_var(name);
+        }
+    }
+    let windows = windows_dir();
+    let drive = windows.ancestors().last().unwrap_or(&windows).to_path_buf();
+    std::env::set_var("SystemRoot", &windows);
+    std::env::set_var("windir", &windows);
+    std::env::set_var("SystemDrive", drive.display().to_string().trim_end_matches('\\'));
+    std::env::set_var("ProgramData", drive.join("ProgramData"));
+    std::env::set_var("ProgramFiles", drive.join("Program Files"));
+    std::env::set_var("PATH", system_dir());
+    std::env::set_var("TEMP", windows.join("Temp"));
+    std::env::set_var("TMP", windows.join("Temp"));
 }
 
 /// `path` has `/` between its parts, which were checked to be names.

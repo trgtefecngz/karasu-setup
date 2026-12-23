@@ -90,7 +90,9 @@ fn main() { unsafe {
   assert.deepEqual(fs.readdirSync(plant).filter(f => f.endsWith('.loaded')), []);
 
   // The user's variables neither crash nor steer it.
-  assert.equal(run(target, ['--shots', path.join(plant, 'shots2')], { SLINT_SCALE_FACTOR: 'x', SLINT_BACKEND: 'nothing', WINIT_X: '1' }).code, 0);
+  assert.equal(run(target, ['--shots', path.join(plant, 'shots2')], {
+    SLINT_SCALE_FACTOR: 'x', SLINT_BACKEND: 'nothing', SystemDrive: plant, ProgramData: plant, windir: plant, ALLUSERSPROFILE: plant,
+  }).code, 0);
   assert.ok(fs.readFileSync(path.join(plant, 'shots', 'install-dark.bmp')).equals(fs.readFileSync(path.join(plant, 'shots2', 'install-dark.bmp'))));
 
   assert.equal(silent(exe('1.0.0'), '--uninstall'), 18);

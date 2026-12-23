@@ -1,7 +1,7 @@
 //! What the pages and the silent commands have in common.
 
 use crate::source::{self, Source};
-use karasu_setup_core::install::{self, install, State};
+use karasu_setup_core::install::{self, install, repair, State};
 use karasu_setup_core::package::{Manifest, Package};
 use karasu_setup_core::places::Places;
 use karasu_setup_core::remove::{has_settings, remove};
@@ -85,11 +85,12 @@ pub enum Offer {
 
 impl Setup {
     pub fn open() -> Result<Setup, Stop> {
+        #[cfg(feature = "trial")]
         let failed = |e: std::io::Error| Stop::Failed { what: "find Windows' folders".into(), why: e.to_string() };
         #[cfg(not(feature = "trial"))]
         let (places, system) = {
             use karasu_setup_core::system::{Registry, Windows};
-            (Places::real().map_err(failed)?, Box::new(Windows(Registry::real())))
+            (Places::real(), Box::new(Windows(Registry::real())))
         };
         #[cfg(feature = "trial")]
         let (places, system) = {
@@ -115,7 +116,14 @@ impl Setup {
     }
 
     pub fn offer(&self) -> Result<Offer, Stop> {
-        let Some(state) = self.state()? else { return Ok(Offer::Install) };
+        let state = match self.state() {
+            Ok(Some(s)) => s,
+            // The installed copy itself, without its list.
+            Ok(None) if self.source.setup.is_none() => return Ok(Offer::Repair),
+            Ok(None) => return Ok(Offer::Install),
+            Err(Stop::Newer { installed }) => return Ok(Offer::Newer { installed }),
+            Err(e) => return Err(e),
+        };
         Ok(match version::compare(&state.version, &self.manifest.definition.version) {
             Some(Ordering::Less) => Offer::Update { from: state.version },
             Some(Ordering::Greater) => Offer::Newer { installed: state.version },
@@ -135,11 +143,7 @@ impl Setup {
         let source = install::Source { package: &self.source.package, setup: self.source.setup.as_deref() };
         match task {
             Task::Install => install(&self.job(), &source),
-            Task::Repair => match self.offer()? {
-                Offer::Repair => install(&self.job(), &source),
-                Offer::Newer { installed } => Err(Stop::Newer { installed }),
-                _ => Err(Stop::NotInstalled),
-            },
+            Task::Repair => repair(&self.job(), &source),
             Task::Remove { keep } => {
                 let package = Package::open(&self.source.package)?;
                 remove(&self.job(), self.id(), Some(&package), keep)

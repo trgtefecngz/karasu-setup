@@ -41,6 +41,7 @@ pub fn note(n: &Note) -> String {
         Note::Unknown(p) => format!("Not ours, left alone: {}", p.display()),
         Note::AtRestart(p) => format!("Deleted when Windows restarts: {}", p.display()),
         Note::InUse(p) => format!("Still in use: {}", p.display()),
+        Note::Foreign(p) => format!("Left alone, because other programs could have made it: {}", p.display()),
         Note::Stays(p) => format!("Could not be deleted: {}", p.display()),
         Note::StartsOld => "Start with Windows still opens the old version. Switch it off and on in the app.".into(),
         Note::StartLost => "Start with Windows is off now. Switch it on again in the app.".into(),

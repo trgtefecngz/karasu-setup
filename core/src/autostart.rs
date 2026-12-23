@@ -2,6 +2,7 @@
 //! an earlier version, which starts a copy in another folder, towards the installed app.
 
 use crate::definition::Definition;
+use crate::journal::Journal;
 use crate::{Job, Note};
 use std::path::{Path, PathBuf};
 
@@ -70,41 +71,60 @@ pub fn task_xml(d: &Definition, exe: &Path, sid: &str) -> String {
 }
 
 /// Turn the task of an earlier version towards the installed app. True when no task needs the
-/// earlier version any more.
-pub(crate) fn migrate(job: &Job, d: &Definition, notes: &mut Vec<Note>) -> bool {
+/// earlier version any more. Between deleting and making it again the journal knows the user.
+pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<Note>) -> bool {
+    let d = j.new.definition.clone();
     let Some(a) = &d.autostart else { return true };
     let Some(old) = a.old_exe.as_ref().map(|p| job.places.program(p)) else { return true };
-    let Ok(found) = job.system.task(&a.task) else {
-        // Not knowing is not the same as "there is none".
-        notes.push(Note::StartsOld);
-        return false;
+    let new = job.places.app(&d).join(&d.exe);
+    let before = j.start.clone();
+    let mut remember = |sid: Option<String>| {
+        j.start = sid;
+        j.save(work).is_ok()
     };
-    let Some(xml) = found.filter(|x| x.contains(&command(&old))) else { return true };
-    let Some(sid) = user(&xml) else {
-        notes.push(Note::StartsOld);
-        return false;
+    let starts = |xml: &Option<String>, exe: &Path| xml.as_ref().is_some_and(|x| x.contains(&command(exe)));
+    let mut give_up = |note: Note| {
+        notes.push(note);
+        false
     };
-    let new = job.places.app(d).join(&d.exe);
-    let is = |exe: &Path| {
-        job.system.task(&a.task).is_ok_and(|x| x.is_some_and(|x| x.contains(&command(exe))))
+    // Not knowing is not the same as "there is none".
+    let Ok(found) = job.system.task(&a.task) else { return give_up(Note::StartsOld) };
+    let sid = if starts(&found, &old) {
+        let Some(sid) = found.as_deref().and_then(user).map(String::from) else {
+            return give_up(Note::StartsOld);
+        };
+        // Deleted and made anew: a change would leave the old rights.
+        let gone = remember(Some(sid.clone()))
+            && job.step("delete the old task").is_ok()
+            && job.system.delete_task(&a.task).is_ok();
+        if !gone {
+            remember(None);
+            return give_up(Note::StartsOld);
+        }
+        sid
+    } else {
+        // Cut off in the middle the last time.
+        match before.filter(|_| found.is_none()) {
+            Some(sid) => sid,
+            None => return true,
+        }
     };
-    // Deleted and made anew: a change would leave the old rights.
-    if job.system.delete_task(&a.task).is_err() {
-        notes.push(Note::StartsOld);
-        return false;
-    }
     let make = |exe: &Path| {
-        job.system.create_task(&a.task, &task_xml(d, exe, sid), &job.places.work(&d.id)).is_ok()
-            && is(exe)
+        let made = job
+            .system
+            .create_task(&a.task, &task_xml(&d, exe, &sid), work)
+            .is_ok();
+        made && job.system.task(&a.task).is_ok_and(|x| starts(&x, exe))
     };
-    if make(&new) {
+    let turned = job.step("make the new task").is_ok() && make(&new);
+    if turned {
+        remember(None);
         return true;
     }
-    if !is(&new) {
-        let _ = job.system.delete_task(&a.task);
-        notes.push(if make(&old) { Note::StartsOld } else { Note::StartLost });
-    }
-    false
+    let _ = job.system.delete_task(&a.task);
+    let kept = make(&old);
+    remember(None);
+    give_up(if kept { Note::StartsOld } else { Note::StartLost })
 }
 
 /// Before a removal: delete the task if it starts this app, whichever version. An error when it

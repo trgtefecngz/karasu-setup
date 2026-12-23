@@ -3,15 +3,19 @@
 //! back to the old version, also after a power cut; from then on every way leads forward.
 
 use crate::definition::Folder;
-use crate::journal::{Journal, Phase};
+use crate::journal::{Found, Journal, Phase, FORMAT, NAME};
 use crate::package::{sha256, Manifest, Package};
 use crate::secure::wide;
 use crate::system::{Value, Values};
 use crate::{autostart, failed, files, on, version, Job, Note, Outcome, Result, Stop};
 use std::cmp::Ordering;
 use std::fs::File;
+use std::os::windows::fs::{FileTypeExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
+use windows_sys::Win32::Storage::FileSystem::{
+    GetDiskFreeSpaceExW, DELETE, FILE_FLAG_DELETE_ON_CLOSE, FILE_GENERIC_WRITE,
+};
 
 /// The names in the folder of an installed setup.
 pub const OWN_EXE: &str = "setup.exe";
@@ -63,8 +67,14 @@ pub(crate) fn installed(job: &Job, id: &str) -> Result<Option<Manifest>> {
         Err(e) if files::missing(&e) => return Ok(None),
         Err(e) => return Err(on(&path, "read")(e)),
     };
+    let any: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    // Written by a setup that knows more than this one.
+    if any["format"].as_u64().is_some_and(|f| f > 1) {
+        let version = any["definition"]["version"].as_str().filter(|v| version::valid(v));
+        return Err(Stop::Newer { installed: version.unwrap_or("?").into() });
+    }
     // Damaged is the same as missing: installing again puts it right.
-    let good = serde_json::from_slice::<Manifest>(&text)
+    let good = serde_json::from_value::<Manifest>(any)
         .ok()
         .filter(|m| m.check().is_ok() && m.definition.id == id);
     Ok(good)
@@ -73,7 +83,7 @@ pub(crate) fn installed(job: &Job, id: &str) -> Result<Option<Manifest>> {
 /// Our folders, held in their place, and the lock against a second setup.
 pub(crate) struct Ground {
     busy: File,
-    _held: Vec<File>,
+    held: Vec<File>,
 }
 
 pub(crate) fn ground(job: &Job) -> Result<Ground> {
@@ -83,15 +93,30 @@ pub(crate) fn ground(job: &Job) -> Result<Ground> {
         files::make(&p.setup(), r.open, r)?,
         files::make(&p.state(), r.private, r)?,
     ];
+    // Shared with nobody, and gone by itself with the process: there is no moment in which two
+    // setups could each have a file of this name.
     let path = p.state().join("busy.lock");
-    let busy = File::options().write(true).create(true).truncate(false).open(&path).map_err(on(&path, "open"))?;
-    match busy.try_lock() {
-        // It was deleted by the setup we waited for: the next one would lock another file.
-        Ok(()) if !files::there(&path) => Err(Stop::Busy),
-        Ok(()) => Ok(Ground { busy, _held: held }),
-        Err(std::fs::TryLockError::WouldBlock) => Err(Stop::Busy),
-        Err(std::fs::TryLockError::Error(e)) => Err(on(&path, "lock")(e)),
+    let busy = File::options()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .access_mode(FILE_GENERIC_WRITE | DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+        .open(&path)
+        .map_err(|e| match e.raw_os_error().map(|c| c as u32) {
+            Some(ERROR_SHARING_VIOLATION | ERROR_ACCESS_DENIED) => Stop::Busy,
+            _ => on(&path, "open")(e),
+        })?;
+    // Setups that ran when they were replaced or removed.
+    for e in std::fs::read_dir(p.setup()).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let ours = name.strip_prefix("removed-").and_then(|n| n.strip_suffix(".exe"));
+        if ours.is_some_and(|n| n.len() == 32 && n.bytes().all(|b| b.is_ascii_hexdigit())) {
+            let _ = files::delete(&e.path());
+        }
     }
+    Ok(Ground { busy, held })
 }
 
 impl Ground {
@@ -99,15 +124,9 @@ impl Ground {
     pub(crate) fn leave(self, job: &Job, id: &str) {
         let p = job.places;
         files::delete_empty(&p.work(id));
-        drop(self._held);
-        // While it is locked no other setup is between its first steps.
-        let others = std::fs::read_dir(p.state()).map_or(true, |d| {
-            d.flatten().any(|e| e.file_name() != "busy.lock")
-        });
-        if !others {
-            let _ = files::delete(&p.state().join("busy.lock"));
-        }
+        drop(self.held);
         drop(self.busy);
+        // Another setup that has begun meanwhile holds them.
         for f in [p.state(), p.setup(), p.base()] {
             files::delete_empty(&f);
         }
@@ -127,7 +146,6 @@ pub(crate) fn lock_app(job: &Job, m: &Manifest) -> Result<Option<File>> {
             return Ok(None);
         }
     }
-    use std::os::windows::fs::OpenOptionsExt;
     let path = at.join(name);
     if files::there(&path) && std::fs::symlink_metadata(&path).is_ok_and(|m| !m.is_file()) {
         return Err(Stop::Link(path));
@@ -152,12 +170,33 @@ pub fn app_is_open(job: &Job, m: &Manifest) -> bool {
         || files::runs(&job.places.app(&m.definition), paths(m))
 }
 
+/// The folders down to the Start menu, held in their place. An error when one is a link.
+pub(crate) fn menu(job: &Job) -> Result<Vec<File>> {
+    let top = &job.places.start_menu_top;
+    let mut at = Some(job.places.start_menu.as_path());
+    let mut chain = Vec::new();
+    while let Some(p) = at.filter(|p| p.starts_with(top)) {
+        chain.push(p);
+        at = p.parent();
+    }
+    let hold = |p: &&Path| files::hold_plain(p)?.ok_or_else(|| failed(format!("find {}", p.display()), "it is missing"));
+    chain.iter().rev().map(hold).collect()
+}
+
 /// Where the shortcut is, unless its folder leads elsewhere.
 pub(crate) fn link(job: &Job, d: &crate::definition::Definition) -> Result<PathBuf> {
     let link = job.places.shortcut(d);
     match link.parent().filter(|f| !files::plain_folder(f)) {
         Some(folder) => Err(Stop::Link(folder.into())),
         None => Ok(link),
+    }
+}
+
+/// The lock of the app. A folder that others could have made is no place for it.
+pub(crate) fn lock_or_foreign(job: &Job, m: &Manifest) -> Result<Option<File>> {
+    match lock_app(job, m) {
+        Err(Stop::Link(_) | Stop::Untrusted(_)) => Ok(None),
+        other => other,
     }
 }
 
@@ -202,34 +241,43 @@ fn enough_space(job: &Job, need: u64) -> Result<()> {
 
 /// Install this version, replace an earlier one, or write the same one anew.
 pub fn install(job: &Job, source: &Source) -> Result<Outcome> {
+    begin(job, source, false)
+}
+
+/// The same, but only when this very version is installed.
+pub fn repair(job: &Job, source: &Source) -> Result<Outcome> {
+    begin(job, source, true)
+}
+
+fn begin(job: &Job, source: &Source, same: bool) -> Result<Outcome> {
     let package = Package::open(source.package)?;
     let id = package.manifest.definition.id.clone();
     let ground = ground(job)?;
-    let done = installing(job, source, &package);
+    let done = installing(job, source, &package, same);
     ground.leave(job, &id);
     done
 }
 
-fn installing(job: &Job, source: &Source, package: &Package) -> Result<Outcome> {
+fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Result<Outcome> {
     let new = &package.manifest;
     let d = &new.definition;
-    recover(job, &d.id)?;
+    let notes = recover(job, &d.id)?;
     let old = installed(job, &d.id)?;
-    if let Some(o) = &old {
-        if version::compare(&o.definition.version, &d.version) == Some(Ordering::Greater) {
-            return Err(Stop::Newer { installed: o.definition.version.clone() });
-        }
+    let order = old.as_ref().map(|o| version::compare(&o.definition.version, &d.version));
+    if let (Some(o), Some(Some(Ordering::Greater))) = (&old, order) {
+        return Err(Stop::Newer { installed: o.definition.version.clone() });
+    }
+    // The installed copy may have lost its list; that is one of the things it repairs.
+    if same && order != Some(Some(Ordering::Equal)) && source.setup.is_some() {
+        return Err(Stop::NotInstalled);
     }
     let (app, own) = (job.places.app(d), job.places.own(&d.id));
     // A new name would leave the old folder and shortcut behind.
     if old.as_ref().is_some_and(|o| o.definition.name != d.name) {
         return Err(failed("update", "the app has another name now; remove the old one first"));
     }
-    let _lock = match lock_app(job, old.as_ref().unwrap_or(new)) {
-        // The app itself deals with a folder it cannot trust when it starts.
-        Err(Stop::Link(_) | Stop::Untrusted(_)) => None,
-        other => other?,
-    };
+    let _lock = lock_or_foreign(job, old.as_ref().unwrap_or(new))?;
+    drop(menu(job)?);
     for f in [&app, &own] {
         files::hold(f, &job.places.rules, false)?;
     }
@@ -241,6 +289,7 @@ fn installing(job: &Job, source: &Source, package: &Package) -> Result<Outcome> 
     let link = link(job, d)?;
     let key = entry_key(&d.id);
     let mut journal = Journal {
+        format: FORMAT,
         phase: Phase::Staging,
         new: new.clone(),
         old,
@@ -254,6 +303,7 @@ fn installing(job: &Job, source: &Source, package: &Package) -> Result<Outcome> 
             Err(e) if files::missing(&e) => None,
             Err(e) => return Err(on(&link, "read")(e)),
         },
+        start: None,
     };
     let work = job.places.work(&d.id);
     let _work = files::make(&work, job.places.rules.private, &job.places.rules)?;
@@ -271,13 +321,15 @@ fn installing(job: &Job, source: &Source, package: &Package) -> Result<Outcome> 
         });
     if let Err(stop) = swapped {
         // Saving can fail after the new text is in place; then the work counts as done.
-        if !matches!(Journal::load(&work), Ok(Some(j)) if j.phase == Phase::Committed) {
-            back(job, &journal, &work)?;
+        if !matches!(Journal::load(&work), Ok(Found::Journal(j)) if j.phase == Phase::Committed) {
+            back(job, &mut journal, &work)?;
             return Err(stop);
         }
     }
     journal.phase = Phase::Committed;
-    Ok(forward(job, &journal, &work))
+    let mut out = forward(job, &mut journal, &work);
+    out.notes.splice(0..0, notes);
+    Ok(out)
 }
 
 /// Everything new, complete and checked, in the work folder.
@@ -343,6 +395,11 @@ fn swap(job: &Job, source: &Source, j: &Journal, work: &Path) -> Result<()> {
         }
         job.step("move the new setup in")?;
         rename(&j.folder(work, "own-new"), &own)?;
+    } else if j.old.as_ref() != Some(&j.new) {
+        job.step("write the list")?;
+        let list = serde_json::to_vec_pretty(&j.new).map_err(|e| failed("write the list", e))?;
+        let path = own.join(OWN_MANIFEST);
+        files::replace(&path, &list).map_err(on(&path, "write"))?;
     }
     job.step("write the shortcut")?;
     let draft = work.join("shortcut.lnk");
@@ -359,57 +416,100 @@ fn swap(job: &Job, source: &Source, j: &Journal, work: &Path) -> Result<()> {
 }
 
 fn put_shortcut(job: &Job, j: &Journal, bytes: Option<&[u8]>) -> Result<()> {
+    let _menu = menu(job)?;
     let link = link(job, &j.new.definition)?;
     let folder = link.parent().unwrap_or(&link).to_path_buf();
     match bytes {
         Some(b) => {
-            // From the Start menu's own folder, so everybody may read it.
+            // With the rights of the Start menu, so everybody may read it.
             std::fs::create_dir_all(&folder).map_err(on(&folder, "create"))?;
+            let _held = files::hold_plain(&folder)?;
             files::replace(&link, b).map_err(on(&link, "write"))
         }
-        None => {
-            files::delete(&link).map_err(|w| failed(format!("delete {}", link.display()), format!("{w:?}")))?;
-            files::delete_empty(&folder);
-            Ok(())
-        }
+        None => take_shortcut(&link).map_err(|w| failed(format!("delete {}", link.display()), format!("{w:?}"))),
     }
 }
 
-/// Finish or take back what an earlier setup left behind.
-pub(crate) fn recover(job: &Job, id: &str) -> Result<()> {
-    let work = job.places.work(id);
-    let Some(_held) = files::hold(&work, &job.places.rules, false)? else { return Ok(()) };
-    let Some(j) = Journal::load(&work)? else {
-        // Cut off before there was anything to write down, or after everything was done.
-        let _ = files::delete(&work.join("journal.json.new"));
-        return Ok(());
-    };
-    if j.new.definition.id != id {
-        return Err(Stop::Unfinished { what: "read the journal".into(), why: "another app".into() });
+/// Delete the shortcut and its folder, if nothing else is in it. The Start menu has to be held.
+pub(crate) fn take_shortcut(link: &Path) -> std::result::Result<(), files::Why> {
+    let folder = link.parent().unwrap_or(link);
+    match files::hold_plain(folder) {
+        Ok(None) => return Ok(()),
+        Ok(Some(_held)) => files::delete(link)?,
+        Err(_) => return Err(files::Why::NotAFile),
     }
-    if j.phase == Phase::Committed {
-        forward(job, &j, &work);
-        Ok(())
+    files::delete_empty(folder);
+    Ok(())
+}
+
+/// Finish or take back what an earlier setup left behind. Only when nothing of it is left may a
+/// new journal be written.
+pub(crate) fn recover(job: &Job, id: &str) -> Result<Vec<Note>> {
+    let work = job.places.work(id);
+    let Some(held) = files::hold(&work, &job.places.rules, false)? else { return Ok(vec![]) };
+    let mut j = match Journal::load(&work)? {
+        Found::Journal(j) if j.new.definition.id == id => *j,
+        // Cut off before there was anything to write down, or after everything was done.
+        Found::Nothing => {
+            close(&work);
+            return Ok(vec![]);
+        }
+        // Nobody can say what was going on. Whatever is in there is kept, and we start afresh.
+        _ => {
+            drop(held);
+            let aside = job.places.state().join(format!("unreadable-{}", files::random_digits()));
+            files::rename(&work, &aside, job.places.patience).map_err(on(&work, "move")).map_err(halfway)?;
+            return Ok(vec![Note::Stays(aside)]);
+        }
+    };
+    let notes = if j.phase == Phase::Committed {
+        forward(job, &mut j, &work).notes
     } else {
         // It may have been started again after the power cut.
-        let _lock = match lock_app(job, j.old.as_ref().unwrap_or(&j.new)) {
-            Err(Stop::Link(_) | Stop::Untrusted(_)) => None,
-            other => other?,
-        };
-        back(job, &j, &work)
+        let _lock = lock_or_foreign(job, j.old.as_ref().unwrap_or(&j.new)).map_err(halfway)?;
+        back(job, &mut j, &work)?;
+        vec![]
+    };
+    if files::there(&work.join(NAME)) {
+        let held = notes.iter().find_map(|n| match n {
+            Note::InUse(p) | Note::Stays(p) => Some(p.clone()),
+            _ => None,
+        });
+        let held = held.unwrap_or_else(|| work.clone());
+        return Err(failed("clear away the version before", format!("{} is still in use", held.display())));
+    }
+    Ok(notes)
+}
+
+/// Between the old and the new version nothing is "as it was before".
+fn halfway(s: Stop) -> Stop {
+    match s {
+        Stop::Failed { what, why } => Stop::Unfinished { what, why },
+        Stop::Link(p) | Stop::Untrusted(p) => {
+            Stop::Unfinished { what: "go back to the old version".into(), why: format!("{} is not what it should be", p.display()) }
+        }
+        other => other,
     }
 }
 
 /// Back to the old version. Goes by what is there, so it can be cut off and repeated.
-fn back(job: &Job, j: &Journal, work: &Path) -> Result<()> {
+fn back(job: &Job, j: &mut Journal, work: &Path) -> Result<()> {
+    if j.phase == Phase::Swapping {
+        undo(job, j, work).map_err(halfway)?;
+        // From here on only new files are left to delete.
+        j.phase = Phase::Staging;
+        j.save(work).map_err(halfway)?;
+    }
+    let mut left = files::delete_listed(&j.folder(work, "app-new"), paths(&j.new));
+    left.extend(files::delete_listed(&j.folder(work, "own-new"), OWN.into_iter()));
+    if left.is_empty() {
+        close(work);
+    }
+    Ok(())
+}
+
+fn undo(job: &Job, j: &Journal, work: &Path) -> Result<()> {
     let d = &j.new.definition;
-    let unfinished = |what: &str| {
-        let what = what.to_string();
-        move |s: Stop| match s {
-            Stop::Failed { what: w, why } => Stop::Unfinished { what: format!("{what}: {w}"), why },
-            other => Stop::Unfinished { what, why: format!("{other:?}") },
-        }
-    };
     let undo = |place: &Path, had: bool, kind: &str| -> Result<()> {
         let rename = |from: &Path, to: &Path| {
             files::rename(from, to, job.places.patience).map_err(on(from, "move"))
@@ -427,76 +527,97 @@ fn back(job: &Job, j: &Journal, work: &Path) -> Result<()> {
         }
         Ok(())
     };
-    if j.phase == Phase::Swapping {
-        undo(&job.places.app(d), j.had_app, "app").map_err(unfinished("go back"))?;
-        if j.own {
-            undo(&job.places.own(&d.id), j.had_own, "own").map_err(unfinished("go back"))?;
-        }
-        job.step("restore the shortcut").map_err(unfinished("go back"))?;
-        put_shortcut(job, j, j.shortcut.as_deref()).map_err(unfinished("go back"))?;
-        let key = entry_key(&d.id);
-        match &j.registry {
-            Some(v) => job.system.set_entry(&key, v),
-            None => job.system.delete_entry(&key),
-        }
-        .map_err(|e| unfinished("go back")(failed("restore Windows' list of apps", e)))?;
+    undo(&job.places.app(d), j.had_app, "app")?;
+    if j.own {
+        undo(&job.places.own(&d.id), j.had_own, "own")?;
     }
-    files::delete_listed(&j.folder(work, "app-new"), paths(&j.new));
-    files::delete_listed(&j.folder(work, "own-new"), OWN.into_iter());
-    close(work);
-    Ok(())
+    job.step("restore the shortcut")?;
+    put_shortcut(job, j, j.shortcut.as_deref())?;
+    job.step("restore the entry")?;
+    let key = entry_key(&d.id);
+    match &j.registry {
+        Some(v) => job.system.set_entry(&key, v),
+        None => job.system.delete_entry(&key),
+    }
+    .map_err(|e| failed("restore Windows' list of apps", e))
 }
 
 fn close(work: &Path) {
-    for name in ["shortcut.lnk", "journal.json.new", crate::journal::NAME] {
-        let _ = files::delete(&work.join(name));
+    // The journal last: as long as it is there, the rest is looked after.
+    for name in ["shortcut.lnk", crate::system::TASK_FILE, "journal.json.new", NAME] {
+        if files::delete(&work.join(name)).is_err() {
+            return;
+        }
     }
 }
 
 /// After the commit: nothing here can take the new version away again, so nothing here is an
-/// error. What did not work is told, and tried again by the next setup.
-fn forward(job: &Job, j: &Journal, work: &Path) -> Outcome {
-    let d = &j.new.definition;
+/// error. What did not work is told, and tried again by the next setup while the journal is there.
+fn forward(job: &Job, j: &mut Journal, work: &Path) -> Outcome {
+    let d = j.new.definition.clone();
     let mut out = Outcome::default();
-    if job.step("clean up").is_err() {
-        return out;
-    }
-    if autostart::migrate(job, d, &mut out.notes) {
+    if autostart::migrate(job, j, work, &mut out.notes) {
         for f in d.old_program.iter().rev() {
             old_program(job, f, &d.old_program, &mut out.notes);
         }
     }
-    let app = job.places.app(d);
+    let app = job.places.app(&d);
     let aside = j.folder(work, "app-old");
     if files::there(&aside) {
         let known = j.old.as_ref().unwrap_or(&j.new);
-        let left = files::delete_listed(&aside, paths(known));
-        // What is not ours goes back to where it was.
-        for e in std::fs::read_dir(&aside).into_iter().flatten().flatten() {
-            if left.iter().any(|(p, _)| p.starts_with(e.path())) {
-                continue;
-            }
-            let mut to = app.join(e.file_name());
-            if files::there(&to) {
-                to = app.join(format!("{}.old-{}", e.file_name().to_string_lossy(), files::random_digits()));
-            }
-            let moved = files::rename(&e.path(), &to, job.places.patience);
-            out.notes.push(Note::Unknown(if moved.is_ok() { to } else { e.path() }));
-        }
+        let left = match job.step("delete the old app") {
+            Ok(()) => files::delete_listed(&aside, paths(known)),
+            Err(_) => vec![(aside.clone(), files::Why::Failed)],
+        };
+        give_back(job, &aside, &app, &|p| left.iter().any(|(l, _)| p.starts_with(l)), &mut out.notes);
         out.notes.extend(left.into_iter().map(|(p, _)| Note::InUse(p)));
         files::delete_empty(&aside);
     }
     let own = j.folder(work, "own-old");
     if files::there(&own) {
-        discard(job, &own.join(OWN_EXE), &mut out.notes);
+        if job.step("delete the old setup").is_ok() {
+            discard(job, &own.join(OWN_EXE), &mut out.notes);
+        }
         for (p, _) in files::delete_listed(&own, OWN.into_iter()) {
             out.notes.push(Note::InUse(p));
         }
     }
+    let _ = job.step("close the journal");
     if !files::there(&aside) && !files::there(&own) {
         close(work);
     }
     out
+}
+
+/// What is not ours goes back to where it was, one by one, into the new version's folder.
+fn give_back(job: &Job, from: &Path, to: &Path, ours: &dyn Fn(&Path) -> bool, notes: &mut Vec<Note>) {
+    let spare = |p: PathBuf| {
+        if !files::there(&p) {
+            return p;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        p.with_file_name(format!("{name}.old-{}", files::random_digits()))
+    };
+    for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let (path, target) = (e.path(), to.join(e.file_name()));
+        if ours(&path) {
+            continue;
+        }
+        let folder = e.file_type().is_ok_and(|t| t.is_dir() && !t.is_symlink_dir());
+        let filled = folder && std::fs::read_dir(&path).is_ok_and(|mut d| d.next().is_some());
+        if filled {
+            // A file of the new version may have the name of the folder.
+            let target = if files::plain_folder(&target) { target } else { spare(target) };
+            give_back(job, &path, &target, ours, notes);
+            files::delete_empty(&path);
+            continue;
+        }
+        let _ = job.step("give a file back");
+        let target = spare(target);
+        let moved = std::fs::create_dir_all(to).is_ok()
+            && files::rename(&path, &target, job.places.patience).is_ok();
+        notes.push(if moved { Note::Unknown(target) } else { Note::Stays(path) });
+    }
 }
 
 fn old_program(job: &Job, f: &Folder, all: &[Folder], notes: &mut Vec<Note>) {
@@ -507,7 +628,7 @@ fn old_program(job: &Job, f: &Folder, all: &[Folder], notes: &mut Vec<Note>) {
             notes.extend(crate::remove::unknown(&folder));
         }
         Ok(None) => {}
-        Err(_) => notes.push(Note::Stays(path)),
+        Err(_) => notes.push(Note::Foreign(path)),
     }
 }
 
@@ -518,7 +639,10 @@ pub(crate) fn discard(job: &Job, exe: &Path, notes: &mut Vec<Note>) -> Option<Pa
         return None;
     }
     let to = job.places.setup().join(format!("removed-{}.exe", files::random()));
-    match files::rename(exe, &to, job.places.patience) {
+    let moved = files::rename(exe, &to, job.places.patience);
+    // Cut off here, the next setup deletes it by its name.
+    let _ = job.step("leave the setup to the restart");
+    match moved {
         Ok(()) if job.system.delete_at_restart(&to).is_ok() => {
             notes.push(Note::AtRestart(to.clone()));
             Some(to)

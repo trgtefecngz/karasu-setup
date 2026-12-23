@@ -35,19 +35,28 @@ pub struct Rules {
     pub open: &'static str,
     /// Administrators and Windows only.
     pub private: &'static str,
-    pub any_owner: bool,
+    pub also: Also,
     pub forbidden: u32,
+}
+
+/// Whom to trust besides SYSTEM and Administrators.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Also {
+    Nobody,
+    /// For tests: the user they run as, who then stands for the administrator.
+    User(&'static str),
+    Anybody,
 }
 
 pub const RULES: Rules = Rules {
     open: "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)",
     private: "O:BAD:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
-    any_owner: false,
+    also: Also::Nobody,
     forbidden: WRITE,
 };
 
-/// For tests and the trial build, whose folders belong to the user. Links are refused all the same.
-pub const ANY: Rules = Rules { open: "", private: "", any_owner: true, forbidden: 0 };
+/// For the trial build, whose folders belong to the user. Links are refused all the same.
+pub const ANY: Rules = Rules { open: "", private: "", also: Also::Anybody, forbidden: 0 };
 
 pub(crate) fn wide(p: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
     p.as_ref().encode_wide().chain([0]).collect()
@@ -120,12 +129,14 @@ pub(crate) fn folder(f: &File, rules: &Rules) -> io::Result<Look> {
     if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 || attributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
         return Ok(Look::Link);
     }
-    let (owner, written) = rights(f, rules.forbidden)?;
-    Ok(if (owner || rules.any_owner) && !written { Look::Trusted } else { Look::Untrusted })
+    let (owner, written) = rights(f, rules)?;
+    Ok(if owner && !written { Look::Trusted } else { Look::Untrusted })
 }
 
 /// Does an administrator own it, and may anyone else do something forbidden?
-fn rights(f: &File, forbidden: u32) -> io::Result<(bool, bool)> {
+fn rights(f: &File, rules: &Rules) -> io::Result<(bool, bool)> {
+    let forbidden = rules.forbidden;
+    let admin = |sid: &str| admin(sid) || matches!(rules.also, Also::User(u) if u == sid);
     let (mut owner, mut dacl, mut sd) = (null_mut(), null_mut::<ACL>(), null_mut());
     // SAFETY: a live handle and valid out pointers; the descriptor is freed below.
     let code = unsafe {
@@ -143,7 +154,7 @@ fn rights(f: &File, forbidden: u32) -> io::Result<(bool, bool)> {
     if code != 0 {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    let by_admin = sid_text(owner).is_some_and(|s| admin(&s));
+    let by_admin = rules.also == Also::Anybody || sid_text(owner).is_some_and(|s| admin(&s));
     // No list at all allows everything to everyone.
     let mut other = dacl.is_null();
     if !dacl.is_null() {
@@ -199,7 +210,7 @@ mod tests {
     const NEARLY: Rules = Rules {
         open: "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;BU)",
         private: "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
-        any_owner: true,
+        also: Also::Anybody,
         ..RULES
     };
 

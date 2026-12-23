@@ -7,6 +7,7 @@ use karasu_setup_core::install::{install, state, Source, State};
 use karasu_setup_core::package::{build, Package};
 use karasu_setup_core::places::Places;
 use karasu_setup_core::remove::remove;
+use karasu_setup_core::secure::{Also, Rules, RULES};
 use karasu_setup_core::system::{Pretend, System};
 use karasu_setup_core::{Job, Note, Outcome, Stop};
 use std::cell::Cell;
@@ -71,9 +72,24 @@ struct Rig {
     system: Pretend,
 }
 
+/// The real rules, with the user of the test in the place of the administrator.
+fn rules() -> Rules {
+    static ME: std::sync::OnceLock<(String, String, String)> = std::sync::OnceLock::new();
+    let (sid, open, private) = ME.get_or_init(|| {
+        let out = Command::new(r"C:\Windows\System32\whoami.exe").args(["/user", "/fo", "csv", "/nh"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let sid = text.trim().trim_matches('"').rsplit('"').next().unwrap().to_string();
+        assert!(sid.starts_with("S-1-"), "{text}");
+        let with = |rule: &str| format!("{}(A;OICI;FA;;;{sid})", rule.replace("O:BA", &format!("O:{sid}")));
+        (sid.clone(), with(RULES.open), with(RULES.private))
+    });
+    Rules { open, private, also: Also::User(sid), forbidden: RULES.forbidden }
+}
+
 fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
-    let places = Places::below(&dir.path().join("pc")).unwrap();
+    let mut places = Places::below(&dir.path().join("pc")).unwrap();
+    places.rules = rules();
     let system = Pretend::new(&dir.path().join("windows")).unwrap();
     Rig { dir, places, system }
 }
@@ -145,7 +161,7 @@ impl Rig {
     }
     fn nothing_left(&self) {
         let tree = self.tree();
-        assert_eq!(tree.len(), 3, "{:#?}", tree.keys());
+        assert_eq!(tree.len(), 4, "{:#?}", tree.keys());
         assert_eq!(self.system.entry("Karasu.karasu-test").unwrap(), None);
         assert_eq!(self.system.task("Karasu Test").unwrap(), None);
     }
@@ -155,7 +171,8 @@ fn tree(root: &Path) -> Tree {
     fn walk(dir: &Path, out: &mut Tree) {
         for e in fs::read_dir(dir).unwrap().flatten() {
             let t = e.file_type().unwrap();
-            out.insert(e.path(), t.is_file().then(|| fs::read(e.path()).unwrap()));
+            // The lock of a setup at work cannot be read.
+            out.insert(e.path(), t.is_file().then(|| fs::read(e.path()).unwrap_or_default()));
             if t.is_dir() {
                 walk(&e.path(), out);
             }
@@ -241,6 +258,12 @@ fn a_damaged_package_changes_nothing() {
     assert_eq!(r.all(), before);
 }
 
+/// Steps after the commit.
+const AFTER: [&str; 9] = [
+    "delete the old task", "make the new task", "delete a file", "delete the old app", "give a file back",
+    "delete the old setup", "leave the setup to the restart", "close the journal", "",
+];
+
 /// Prepare, then fail or cut off at every step in turn. `check` gets whether the step was hit.
 #[allow(clippy::type_complexity)]
 fn at_every_step(prepare: &dyn Fn(&Rig), work: &dyn Fn(&Rig, &dyn Fn(&str) -> std::io::Result<()>) -> Result<Outcome, Stop>, check: &dyn Fn(&Rig, &str, bool, Option<Result<Outcome, Stop>>, &(Tree, String))) {
@@ -283,9 +306,11 @@ fn at_every_step(prepare: &dyn Fn(&Rig), work: &dyn Fn(&Rig, &dyn Fn(&str) -> st
 #[test]
 fn a_first_installation_that_fails_or_is_cut_off_leaves_nothing() {
     at_every_step(&|_| {}, &|r, step| r.install_with("1.0.0", step), &|r, name, cut, done, before| {
-        if name == "clean up" {
+        if AFTER.contains(&name) {
             r.install("1.0.0").unwrap();
             r.is_whole("1.0.0");
+            r.remove(false).unwrap();
+            r.nothing_left();
             return;
         }
         if !cut {
@@ -308,7 +333,7 @@ fn an_update_that_fails_or_is_cut_off_leads_back_to_the_old_version() {
         r.write(r.app("mine.txt"), "mine");
     };
     at_every_step(&prepare, &|r, step| r.install_with("1.1.0", step), &|r, name, cut, done, before| {
-        if name == "clean up" {
+        if AFTER.contains(&name) {
             // Committed: the new version stays, and the next setup clears away the rest.
             let again = r.install("1.1.0").unwrap();
             assert!(again.notes.iter().all(|n| matches!(n, Note::Unknown(_))), "{again:?}");
@@ -362,7 +387,13 @@ fn a_removal_that_is_cut_off_can_be_finished() {
         r.used();
     };
     at_every_step(&prepare, &|r, step| remove(&r.job(step), ID, None, false), &|r, name, _, done, _| {
-        if !matches!(done, Some(Ok(Outcome { partial: false, .. }))) {
+        if name.starts_with("delete the setup") || name.starts_with("delete a file of the setup") || name == "leave the setup to the restart" {
+            // Not in Windows' list any more; a downloaded setup finishes it.
+            let bytes = package("1.0.0");
+            let p = Package::open(&bytes).unwrap();
+            let again = remove(&r.job(&go), ID, Some(&p), false);
+            assert!(matches!(again, Ok(_) | Err(Stop::NotInstalled)), "{name}: {again:?}");
+        } else if !matches!(done, Some(Ok(Outcome { partial: false, .. }))) {
             // Still in Windows' list, so it can be started again.
             assert!(r.system.entry("Karasu.karasu-test").unwrap().is_some(), "{name}");
             assert!(r.setup("karasu-test/setup.exe").exists(), "{name}");
@@ -498,7 +529,7 @@ fn what_is_not_ours_stays_and_is_named() {
 
 #[test]
 fn a_link_in_our_place_ends_it() {
-    for which in 0..8 {
+    for which in 0..9 {
         let r = rig();
         let outside = r.dir.path().join("outside");
         for f in ["karasu-test.exe", "config.toml", "cache.toml", "app.log.2026-12-23", "app.lock"] {
@@ -515,15 +546,24 @@ fn a_link_in_our_place_ends_it() {
             4 => r.app(""),
             5 => r.setup("karasu-test"),
             6 => r.places.start_menu.join("Karasu"),
+            8 => r.places.start_menu.clone(),
             _ => r.data("instance"),
         };
         let at = at.components().collect::<PathBuf>();
         if at.is_dir() { fs::remove_dir_all(&at).unwrap() } else { fs::remove_file(&at).unwrap() }
         junction(&at, &outside);
         let before = r.tree();
+        if matches!(which, 0 | 1 | 7) {
+            // Anybody can make these: left alone, and the rest goes.
+            let out = r.remove(false).unwrap();
+            assert!(!out.partial && out.notes.contains(&Note::Foreign(at.clone())), "{which} {out:?}");
+            assert!(!r.app("").exists() && fs::symlink_metadata(&at).is_ok());
+            assert_eq!(tree(&outside).len(), 5, "{which}");
+            continue;
+        }
         assert_eq!(r.remove(false), Err(Stop::Link(at.clone())), "{which}");
         assert_eq!(r.tree(), before, "{which}");
-        if (4..=6).contains(&which) {
+        if matches!(which, 4 | 5 | 6 | 8) {
             assert_eq!(r.install("1.1.0"), Err(Stop::Link(at)), "{which}");
         }
         assert_eq!(tree(&outside).len(), 5, "{which}");
@@ -672,4 +712,165 @@ fn a_lost_list_is_replaced_by_the_one_of_the_setup() {
     let p = Package::open(&bytes).unwrap();
     remove(&r.job(&go), ID, Some(&p), false).unwrap();
     r.nothing_left();
+}
+
+#[test]
+fn a_folder_somebody_else_made_first_does_not_keep_the_app_here() {
+    let r = rig();
+    fs::create_dir_all(r.data("")).unwrap();
+    let done = Command::new("icacls").arg(r.places.program_data.join("KarasuTest")).args(["/grant", "*S-1-5-32-545:(OI)(CI)W"]).output().unwrap();
+    assert!(done.status.success());
+    r.install("1.0.0").unwrap();
+    r.is_whole("1.0.0");
+    r.used();
+    let out = r.remove(false).unwrap();
+    assert_eq!(out, Outcome { notes: vec![Note::Foreign(r.places.program_data.join("KarasuTest"))], ..Outcome::default() });
+    assert!(r.data("cache.toml").exists() && r.data("logs/app.log.2026-12-23").exists());
+    assert!(!r.places.program_files.join("Karasu").exists());
+}
+
+#[test]
+fn our_own_folder_with_wrong_rights_ends_it() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let base = r.places.program_files.join("Karasu");
+    let done = Command::new("icacls").arg(&base).args(["/grant", "*S-1-5-32-545:(OI)(CI)W"]).output().unwrap();
+    assert!(done.status.success());
+    let before = r.all();
+    assert_eq!(r.install("1.1.0"), Err(Stop::Untrusted(base.clone())));
+    assert_eq!(r.remove(false), Err(Stop::Untrusted(base)));
+    assert_eq!(r.all(), before);
+}
+
+#[test]
+fn a_held_file_of_the_old_version_strands_nothing() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    r.write(r.app("old/mine.txt"), "mine");
+    r.write(r.app("docs/deep/mine.txt"), "mine");
+    let held = std::cell::RefCell::new(None);
+    let hold = |n: &str| {
+        if n == "delete the old app" {
+            let old = r.tree().into_keys().find(|p| p.ends_with("old/gone.txt")).unwrap();
+            held.replace(Some(File::options().read(true).share_mode(1).open(old).unwrap()));
+        }
+        Ok(())
+    };
+    let out = r.install_with("1.1.0", &hold).unwrap();
+    assert!(out.notes.iter().any(|n| matches!(n, Note::InUse(p) if p.ends_with("old/gone.txt"))), "{out:?}");
+    assert_eq!(out.notes.len(), 3, "{out:?}");
+    for f in ["old/mine.txt", "docs/deep/mine.txt"] {
+        assert_eq!(fs::read_to_string(r.app(f)).unwrap(), "mine");
+    }
+    // As long as it is held nothing new is begun, and the app works.
+    assert!(matches!(r.install("1.1.0"), Err(Stop::Failed { .. })));
+    assert_eq!(r.state(), Some(State { version: "1.1.0".into(), whole: true }));
+    held.take();
+    r.install("1.1.0").unwrap();
+    assert!(!r.setup("state").exists());
+}
+
+#[test]
+fn start_with_windows_survives_every_cut() {
+    let prepare = |r: &Rig| {
+        let old = r.write(r.places.program_files.join("KarasuTest").join("karasu-test.exe"), "26.12.2");
+        r.system.create_task("Karasu Test", &task_xml(&definition("1.0.0"), &old, SID), Path::new("")).unwrap();
+    };
+    at_every_step(&prepare, &|r, step| r.install_with("1.0.0", step), &|r, name, cut, _, _| {
+        let old = r.places.program_files.join("KarasuTest").join("karasu-test.exe");
+        let command = |p: &Path| format!("<Command>{}</Command>", p.display());
+        if !cut {
+            // There is always a task, and what it starts is there.
+            let xml = r.system.task("Karasu Test").unwrap().expect(name);
+            let new = r.app("karasu-test.exe");
+            assert!(xml.contains(&command(&old)) && old.exists() || xml.contains(&command(&new)) && new.exists(), "{name}");
+        }
+        r.install("1.0.0").unwrap();
+        r.is_whole("1.0.0");
+        let xml = r.system.task("Karasu Test").unwrap().expect(name);
+        assert!(xml.contains(&command(&r.app("karasu-test.exe"))) && xml.contains(SID), "{name}");
+        assert!(!old.exists(), "{name}");
+    });
+}
+
+fn cut_at(r: &Rig, version: &str, at: &str) {
+    let quiet = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let step = |n: &str| if n == at { panic!("cut off") } else { Ok(()) };
+    let done = catch_unwind(AssertUnwindSafe(|| r.install_with(version, &step)));
+    std::panic::set_hook(quiet);
+    assert!(done.is_err());
+}
+
+#[test]
+fn a_journal_nobody_can_read_is_put_aside() {
+    for removing in [false, true] {
+        let r = rig();
+        r.install("1.0.0").unwrap();
+        cut_at(&r, "1.1.0", "move the new app in");
+        fs::write(r.setup("state/karasu-test/journal.json"), "{\"for").unwrap();
+        let out = if removing { r.remove(false) } else { r.install("1.1.0") }.unwrap();
+        let [Note::Stays(aside)] = &out.notes[..] else { panic!("{out:?}") };
+        // The old version is still in there.
+        assert!(tree(aside).keys().any(|p| p.ends_with("karasu-test.exe")));
+        if removing {
+            assert!(r.system.entry("Karasu.karasu-test").unwrap().is_none() || out.partial);
+        } else {
+            assert_eq!(r.state(), Some(State { version: "1.1.0".into(), whole: true }));
+        }
+    }
+}
+
+#[test]
+fn what_a_newer_setup_wrote_is_left_to_it() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let list = r.setup("karasu-test/installed.json");
+    let text = fs::read_to_string(&list).unwrap();
+    fs::write(&list, text.replace("\"format\": 1", "\"format\": 2, \"more\": 1").replace("1.0.0", "3.0.0")).unwrap();
+    let before = r.all();
+    assert_eq!(r.install("1.1.0"), Err(Stop::Newer { installed: "3.0.0".into() }));
+    assert_eq!(r.all(), before);
+    fs::write(&list, text).unwrap();
+    cut_at(&r, "1.1.0", "move the new app in");
+    let journal = r.setup("state/karasu-test/journal.json");
+    let text = fs::read_to_string(&journal).unwrap();
+    fs::write(&journal, text.replacen("\"format\":1", "\"format\":2", 1)).unwrap();
+    assert!(matches!(r.install("1.1.0"), Err(Stop::Unfinished { .. })));
+    fs::write(&journal, text).unwrap();
+    r.install("1.1.0").unwrap();
+    r.is_whole("1.1.0");
+}
+
+#[test]
+fn halfway_is_never_called_as_before() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    r.used();
+    cut_at(&r, "1.1.0", "move the new setup in");
+    let lock = r.data("instance/app.lock");
+    let mut rights = fs::metadata(&lock).unwrap().permissions();
+    rights.set_readonly(true);
+    fs::set_permissions(&lock, rights.clone()).unwrap();
+    let done = r.install("1.1.0");
+    assert!(matches!(done, Err(Stop::Unfinished { .. })), "{done:?}");
+    #[allow(clippy::permissions_set_readonly_false)]
+    rights.set_readonly(false);
+    fs::set_permissions(&lock, rights).unwrap();
+    // Repairing goes back first and then sees another version.
+    let bytes = package("1.1.0");
+    let source = Source { package: &bytes, setup: Some(b"setup 1.1.0") };
+    assert_eq!(karasu_setup_core::install::repair(&r.job(&go), &source), Err(Stop::NotInstalled));
+    r.is_whole("1.0.0");
+}
+
+#[test]
+fn the_installed_setup_writes_its_lost_list_anew() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    fs::write(r.setup("karasu-test/installed.json"), "{").unwrap();
+    assert_eq!(r.state(), None);
+    let bytes = package("1.0.0");
+    karasu_setup_core::install::repair(&r.job(&go), &Source { package: &bytes, setup: None }).unwrap();
+    r.is_whole("1.0.0");
 }

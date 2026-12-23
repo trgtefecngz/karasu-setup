@@ -67,7 +67,7 @@ fn start(w: &Setup, s: &State, app: &App) {
     let d = &app.manifest.definition;
     let offer = match app.offer() {
         Ok(o) => o,
-        Err(stop) => return result(w, s, &d.name, Task::Install, &Err(stop)),
+        Err(stop) => return result(w, s, (&d.name, &d.version), Task::Install, &Err(stop)),
     };
     let name = &d.name;
     let (heading, text, first, second) = match &offer {
@@ -145,7 +145,7 @@ fn open(w: &Setup, s: &State, name: &str) {
     });
 }
 
-fn result(w: &Setup, s: &State, name: &str, task: Task, done: &Result<Outcome, Stop>) {
+fn result(w: &Setup, s: &State, (name, version): (&str, &str), task: Task, done: &Result<Outcome, Stop>) {
     let code = code(done.as_ref());
     s.code.set(code);
     let notes = done.as_ref().map_or_else(|_| vec![], |o| o.notes.iter().map(|n| words::note(n).into()).collect());
@@ -190,7 +190,7 @@ fn result(w: &Setup, s: &State, name: &str, task: Task, done: &Result<Outcome, S
         ),
         (Ok(_), Task::Install) => (
             Tone::Good,
-            format!("{name} is installed"),
+            format!("{name} {version} is installed"),
             "Open it from the Start menu.".into(),
             ("Close", Do::Close),
             ("", Do::Nothing),
@@ -221,7 +221,7 @@ fn state(remove_only: bool) -> Rc<State> {
 pub fn broken(stop: &Stop) -> Code {
     let Some(w) = window("Karasu") else { return Code::Failed };
     let s = state(false);
-    result(&w, &s, "The app", Task::Install, &Err(stop.clone()));
+    result(&w, &s, ("The app", ""), Task::Install, &Err(stop.clone()));
     w.set_primary("Close".into());
     w.set_secondary("".into());
     w.on_first(|| {
@@ -249,6 +249,7 @@ fn work(w: &Setup, s: &State, app: &Arc<App>, task: Task) {
         other => other,
     };
     let name = app.manifest.definition.name.clone();
+    let version = app.manifest.definition.version.clone();
     working(w, s, &name, task);
     s.waiting.store(true, Ordering::Relaxed);
     let (weak, app, waiting) = (w.as_weak(), app.clone(), s.waiting.clone());
@@ -269,7 +270,7 @@ fn work(w: &Setup, s: &State, app: &Arc<App>, task: Task) {
             let n = name.clone();
             let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| working(&w, s, &n, task)));
         };
-        let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| result(&w, s, &name, task, &done)));
+        let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| result(&w, s, (&name, &version), task, &done)));
     });
 }
 
@@ -364,11 +365,11 @@ pub fn shots(folder: &std::path::Path) -> Code {
         })),
         ("working", Box::new(|| working(&w, &s, name, Task::Install))),
         ("open", Box::new(|| open(&w, &s, name))),
-        ("installed", Box::new(|| result(&w, &s, name, Task::Install, &Ok(Outcome::default())))),
-        ("removed", Box::new(|| result(&w, &s, name, remove, &Ok(Outcome { kept: true, ..Outcome::default() })))),
-        ("partial", Box::new(|| result(&w, &s, name, remove, &Ok(Outcome { partial: true, notes: notes.clone(), ..Outcome::default() })))),
-        ("failed", Box::new(|| result(&w, &s, name, Task::Install, &Err(Stop::Failed { what: format!("move {}", long(1).display()), why: "Erişim engellendi. (os error 5)".into() })))),
-        ("untrusted", Box::new(|| result(&w, &s, name, remove, &Err(Stop::Untrusted(long(1)))))),
+        ("installed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Ok(Outcome::default())))),
+        ("removed", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { kept: true, ..Outcome::default() })))),
+        ("partial", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { partial: true, notes: notes.clone(), ..Outcome::default() })))),
+        ("failed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Err(Stop::Failed { what: format!("move {}", long(1).display()), why: "Erişim engellendi. (os error 5)".into() })))),
+        ("untrusted", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Err(Stop::Untrusted(long(1)))))),
     ];
     let _ = std::fs::create_dir_all(folder);
     let _ = w.show();

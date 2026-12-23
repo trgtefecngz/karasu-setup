@@ -16,7 +16,7 @@ use windows_sys::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows_sys::Win32::System::Registry::{
-    RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegEnumValueW, RegLoadAppKeyW,
+    RegCloseKey, RegCreateKeyExW, RegDeleteKeyExW, RegDeleteValueW, RegEnumValueW, RegFlushKey, RegLoadAppKeyW,
     RegOpenKeyExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, KEY_READ,
     KEY_WOW64_64KEY, REG_DWORD, REG_SZ,
 };
@@ -150,7 +150,9 @@ impl Registry {
                 RegSetValueExW(k.0, wide(name).as_ptr(), 0, kind, bytes.as_ptr(), bytes.len() as u32)
             })?;
         }
-        Ok(())
+        // On the disk before the journal says that everything is done.
+        // SAFETY: a live key.
+        done(unsafe { RegFlushKey(k.0) })
     }
 
     /// Only the entry itself. One with keys below it, which we never make, stays.
@@ -159,6 +161,12 @@ impl Registry {
         // SAFETY: a live root and a NUL-terminated path.
         match unsafe { RegDeleteKeyExW(self.root, path.as_ptr(), KEY_WOW64_64KEY, 0) } {
             ERROR_FILE_NOT_FOUND => Ok(()),
+            0 => {
+                // On the disk before the setup it named is deleted.
+                let list = self.open("")?;
+                // SAFETY: a live key.
+                list.map_or(Ok(()), |k| done(unsafe { RegFlushKey(k.0) }))
+            }
             code => done(code),
         }
     }
@@ -203,7 +211,7 @@ impl System for Windows {
         schtasks(&["/Delete", "/TN", name, "/F"]).map(|_| ())
     }
     fn create_task(&self, name: &str, xml: &str, scratch: &Path) -> io::Result<()> {
-        let file = scratch.join("task.xml");
+        let file = scratch.join(TASK_FILE);
         let text: Vec<u8> =
             [0xFEFF].into_iter().chain(xml.encode_utf16()).flat_map(u16::to_le_bytes).collect();
         let _ = crate::files::delete(&file);
@@ -221,6 +229,9 @@ impl System for Windows {
         Ok(())
     }
 }
+
+/// Lies in the folder of the work while a task is made.
+pub(crate) const TASK_FILE: &str = "task.xml";
 
 fn schtasks(args: &[&str]) -> io::Result<String> {
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;

@@ -11,13 +11,15 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 - İlk sürümde yok: Karasu Hub, kod imzası, internetten güncelleme, kurulum sonunda uygulamayı açma, kullanıcı klasörlerindeki (`%APPDATA%`) veriyi silme.
 
 ## Bozulmayacak kurallar
-1. Klasör yolları Windows'tan alınır; komut satırı, ortam değişkeni ve kayıt defterinden alınmaz.
-2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; bizim yerimizde bağlantı veya başkasının yazabildiği klasör varsa başlamadan durulur.
+1. Klasör yolları Windows'un bulunduğu sürücüden kurulur (`Program Files`, `ProgramData`); komut satırı, ortam değişkeni ve kayıt defterinden alınmaz. `SHGetKnownFolderPath` kullanılmaz, çünkü ortam değişkenlerine bakıyor. Açılışta ortam boşaltılıp Windows'un ihtiyaç duyduğu birkaç değişken yeniden yazılır.
+2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; `Program Files` ve Başlat menüsündeki yerimizde bağlantı veya başkasının yazabildiği klasör varsa başlamadan durulur. `ProgramData` klasörünü herkes önceden açabildiği için oradaki güvenilmeyen klasöre dokunulmaz, adı söylenir, kaldırmanın geri kalanı yapılır (yoksa uygulama hiç kaldırılamazdı).
 3. Yeni sürüm diskte tam ve denetlenmiş olmadan eskisine dokunulmaz. İşlem kaydı `Committed` olana kadar her yol eski sürüme, ondan sonra yeni sürüme çıkar.
 4. Uygulama zorla kapatılmaz. WinDivert hizmetine ve sürücüsüne dokunulmaz.
 5. Kullanımdaki dosyanın asıl adı yeniden başlatmada silmeye verilmez; yalnız benzersiz yeni ad verilir.
 6. Betik, `cmd` ve geçici klasör yok.
 7. Çıkış kodlarının anlamı değişmez.
+8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz.
+9. Eski işlem kaydı kapanmadan yenisi yazılmaz.
 
 ## Klasörler
 | Yer | Ne |
@@ -34,7 +36,7 @@ Diskte: uygulama `Program Files\Karasu\<Ad>`, kurulu yükleyici `Program Files\K
 ## Komutlar
 ```
 cargo test                                         çekirdek testleri
-cargo test -p karasu-setup                         komut satırı testi
+cargo test -p karasu-setup --features trial        komut satırı testi (özelliksiz sürüm yönetici izni ister)
 powershell -File scripts/make-trial.ps1            iki deneme yükleyicisi: paket\deneme
 node scripts/check-trial.mjs                       o ikisini uçtan uca dener (sahte DLL testi dahil)
 ```
@@ -95,7 +97,7 @@ lock = "KarasuDPI/instance/tray.lock"
 
 [[data]]
 folder = "KarasuDPI"
-files = ["cache.toml", "cache.toml.tmp", "config.toml.tmp", "report-code.tmp"]
+files = ["cache.toml", "cache.toml.tmp", "config.toml.tmp", "report-code.tmp", "report-code.txt.tmp"]
 settings = ["config.toml", "config.unreadable.toml", "report-code.txt"]
 
 [[data]]
@@ -133,12 +135,14 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - Çalışan EXE'nin **klasörü taşınabiliyor**; taşınmanın başarısı "uygulama kapalı" demek değil. Bu yüzden EXE'ye yazma izni istenir (çalışıyorsa hata 32) ve kenara taşındıktan sonra yeniden bakılır.
 - Yalnız öznitelik isteyen tutamaç (`READ_CONTROL | FILE_READ_ATTRIBUTES`) klasörü yerinde **tutmuyor**; `FILE_LIST_DIRECTORY` veya `DELETE` gerekiyor. Karasu DPI'daki `secure::check` açıklaması bu konuda yanlış.
 - Açık bir dosya, silme paylaşımı olsa bile, klasörünün taşınmasını engelliyor.
+- `advapi32.dll` içindeki `SystemFunction036` adı EXE'de geçerse Windows `CRYPTBASE.dll` dosyasını `main`'den önce EXE'nin yanında arıyor (Karasu DPI'da bulundu). Bizde bugün geçmiyor; `advapi32.dll` yine de gecikmeli yükleniyor.
 - Silinmiş bir alt klasörün tutamacı açıkken üst klasör boş sayılmıyor.
 
 ## Sınırlar
 - İmza yok: Windows "bilinmeyen yayıncı" der, Akıllı Uygulama Denetimi açıksa tümden engelleyebilir. Özet bozulmayı yakalar, sahteciliği yakalamaz.
 - Elektrik tam klasörler yer değiştirirken kesilirse uygulama açılmaz; yükleyici yeniden açılınca eski sürüm döner.
 - Kurulu yükleyici kendini kaldırınca `Karasu\Setup\removed-….exe` yeniden başlatmaya kadar kalır.
+- İşlem kaydı okunamayacak kadar bozulursa içindekiler `Karasu\Setup\state\unreadable-…` altında bırakılır ve yeri söylenir.
 - Her kullanıcı kurulu EXE'yi okuyup açık tutabilir ve işi geciktirebilir; hiçbir şey bozulmaz.
 
 ## Sırada

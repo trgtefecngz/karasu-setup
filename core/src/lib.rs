@@ -38,7 +38,7 @@ pub enum Stop {
     /// Programs without administrator rights could have written to this folder.
     Untrusted(PathBuf),
     Failed { what: String, why: String },
-    /// Neither the old nor the new state could be reached; the next start tries again.
+    /// An earlier or this work is still halfway; the next start tries again.
     Unfinished { what: String, why: String },
 }
 
@@ -61,6 +61,9 @@ pub enum Note {
     /// Windows deletes it at the next restart.
     AtRestart(PathBuf),
     InUse(PathBuf),
+    /// A folder with the name of ours that others could have made or written to. It was left
+    /// alone with all that is in it.
+    Foreign(PathBuf),
     /// Could not be deleted for another reason.
     Stays(PathBuf),
     /// The app starts with Windows as before, but still in its old version.

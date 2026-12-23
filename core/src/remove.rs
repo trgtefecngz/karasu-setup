@@ -7,7 +7,9 @@
 //! The rules come from Karasu DPI's own removal, which was audited before it moved here.
 
 use crate::definition::{Folder, Kind};
-use crate::install::{self, discard, entry_key, installed, paths, OWN_EXE, OWN_MANIFEST, OWN_PACKAGE};
+use crate::install::{
+    self, discard, entry_key, installed, paths, OWN_EXE, OWN_MANIFEST, OWN_PACKAGE,
+};
 use crate::package::{Manifest, Package};
 use crate::{autostart, failed, files, on, Job, Note, Outcome, Result, Stop};
 use std::fs::File;
@@ -50,8 +52,8 @@ pub(crate) fn look(job: &Job, path: &Path, f: &Folder, all: &[Folder]) -> Result
 /// Delete the known files `wanted` says yes to. What stays is told.
 pub(crate) fn empty(f: &Held, wanted: &dyn Fn(Kind) -> bool, notes: &mut Vec<Note>, job: &Job) {
     for (path, kind) in f.files.iter().filter(|(_, k)| *k != Kind::Unknown && wanted(*k)) {
-        let _ = job.step("delete a file");
-        match files::delete(path) {
+        let deleted = job.step("delete a file").map_err(|_| files::Why::Failed);
+        match deleted.and_then(|()| files::delete(path)) {
             Ok(()) => {}
             Err(files::Why::NotAFile) => notes.push(Note::Unknown(path.clone())),
             Err(files::Why::InUse) if *kind == Kind::Loaded => notes.push(at_restart(job, path)),
@@ -101,7 +103,7 @@ pub fn remove(job: &Job, id: &str, package: Option<&Package>, keep_settings: boo
 }
 
 fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Result<Outcome> {
-    install::recover(job, id)?;
+    let mut out = Outcome { notes: install::recover(job, id)?, ..Outcome::default() };
     let list = match installed(job, id)? {
         Some(m) => m,
         None => {
@@ -110,6 +112,7 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
             let m = m.ok_or(Stop::NotInstalled)?;
             let entry = job.system.entry(&entry_key(id)).map_err(|e| failed("read Windows' list of apps", e))?;
             if entry.is_none() && !files::there(&job.places.app(&m.definition)) {
+                files::delete_empty(&job.places.own(id));
                 return Err(Stop::NotInstalled);
             }
             m
@@ -118,11 +121,24 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     let d = &list.definition;
 
     // First a look at everything.
-    let lock = install::lock_app(job, &list)?;
+    let lock = install::lock_or_foreign(job, &list)?;
     let mut data = Vec::new();
+    let mut foreign: Vec<&str> = Vec::new();
     for f in &d.data {
-        if let Some(held) = look(job, &job.places.data(&f.folder), f, &d.data)? {
-            data.push((f, held));
+        if foreign.iter().any(|o| f.folder.starts_with(&format!("{o}/"))) {
+            continue;
+        }
+        let path = job.places.data(&f.folder);
+        match look(job, &path, f, &d.data) {
+            Ok(Some(held)) => data.push((f, held)),
+            Ok(None) => {}
+            // Anybody can make a folder in ProgramData before the app does. That must not keep
+            // the app here for ever, and what is in it is not ours to judge.
+            Err(Stop::Link(p) | Stop::Untrusted(p)) if p == path => {
+                foreign.push(&f.folder);
+                out.notes.push(Note::Foreign(p));
+            }
+            Err(e) => return Err(e),
         }
     }
     let mut programs = Vec::new();
@@ -132,6 +148,7 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     let app = job.places.app(d);
     files::hold(&app, &job.places.rules, false)?;
     files::hold(&job.places.own(id), &job.places.rules, false)?;
+    let _menu = install::menu(job)?;
     let link = install::link(job, d)?;
     if files::runs(&app, paths(&list)) || programs.iter().any(|p| {
         let names: Vec<_> = p.files.iter().filter_map(|(f, _)| f.file_name()?.to_str()).collect();
@@ -144,8 +161,12 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     job.step("delete the task")?;
     autostart::remove(job, d).map_err(|e| failed("switch off \"Start with Windows\"", e))?;
 
-    let mut out = Outcome::default();
-    let lock_file = d.lock.as_ref().map(|l| job.places.data(l));
+    // Only out of a folder we hold: one that was left alone may lead anywhere.
+    let lock_file = d
+        .lock
+        .as_ref()
+        .filter(|l| l.rsplit_once('/').is_some_and(|(dir, _)| data.iter().any(|(f, _)| f.folder == dir)))
+        .map(|l| job.places.data(l));
     let mut rest = Vec::new();
     // From the innermost folder outwards; the lock and the settings wait.
     for (f, held) in data.into_iter().rev() {
@@ -165,15 +186,14 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
             empty(held, &|k| k == Kind::Settings, &mut out.notes, job);
         }
     }
-    let _ = job.step("delete the shortcut");
-    if files::delete(&link).is_err() {
+    if job.step("delete the shortcut").is_err() || install::take_shortcut(&link).is_err() {
         out.notes.push(Note::Stays(link.clone()));
     }
-    if let Some(folder) = link.parent() {
-        files::delete_empty(folder);
-    }
-    let _ = job.step("delete the app");
-    for (p, why) in files::delete_listed(&app, paths(&list)) {
+    let left = match job.step("delete the app") {
+        Ok(()) => files::delete_listed(&app, paths(&list)),
+        Err(_) => vec![(app.clone(), files::Why::Failed)],
+    };
+    for (p, why) in left {
         out.notes.push(if why == files::Why::NotAFile { Note::Unknown(p) } else { Note::InUse(p) });
     }
     out.partial = out.notes.iter().any(|n| matches!(n, Note::InUse(_) | Note::Stays(_)));
@@ -212,14 +232,17 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     if let Err(e) = job.system.delete_entry(&entry_key(id)) {
         return Err(Stop::Unfinished { what: "delete the entry in Windows' list".into(), why: e.to_string() });
     }
-    // Last our own setup: until here the removal could be started again from Windows' list.
+    // Last our own setup: until here the removal could be started again from Windows' list. Its
+    // list goes last of all: while it is there, a downloaded setup can finish this.
     let own = job.places.own(id);
+    let _ = job.step("delete the setup");
+    discard(job, &own.join(OWN_EXE), &mut out.notes);
     for name in [OWN_PACKAGE, OWN_MANIFEST] {
+        let _ = job.step("delete a file of the setup");
         if files::delete(&own.join(name)).is_err() {
             out.notes.push(Note::Stays(own.join(name)));
         }
     }
-    discard(job, &own.join(OWN_EXE), &mut out.notes);
     files::delete_empty(&own);
     Ok(out)
 }

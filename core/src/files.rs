@@ -158,6 +158,11 @@ pub(crate) fn delete_listed<'a>(root: &Path, files: impl Iterator<Item = &'a str
     left
 }
 
+/// Hold a folder in its place without asking who may write to it. An error for a link.
+pub(crate) fn hold_plain(path: &Path) -> Result<Option<File>> {
+    hold(path, &secure::ANY, false)
+}
+
 /// Not a link. A folder that is not there is fine.
 pub(crate) fn plain_folder(path: &Path) -> bool {
     match fs::symlink_metadata(path) {
