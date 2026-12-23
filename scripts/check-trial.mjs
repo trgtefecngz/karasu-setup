@@ -99,6 +99,9 @@ fn main() { unsafe {
   assert.equal(silent(exe('1.0.0'), '--repair'), 18);
   assert.equal(silent(exe('1.0.0')), 2);
   assert.equal(silent(exe('1.0.0'), '--install'), 0);
+  // Silent never opens the app, which would write this file at once.
+  await sleep(1500);
+  assert.ok(!fs.existsSync(path.join(path.dirname(setting), 'cache.txt')));
   fs.mkdirSync(path.dirname(setting), { recursive: true });
   fs.writeFileSync(setting, 'mine');
 

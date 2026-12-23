@@ -6,9 +6,10 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 
 ## Çerçeve (kullanıcı onayladı, 2026-12-23)
 - Tek indirilen EXE: kurma, güncelleme, onarma, kaldırma. Başlat menüsü ve Windows'un "Yüklü uygulamalar" listesi.
-- **Kaldırmanın tamamı yükleyicide.** Uygulamanın temizlik veya kapatma komutu yok; yükleyici uygulamanın hiçbir EXE'sini çalıştırmaz.
+- **Kaldırmanın tamamı yükleyicide.** Uygulamanın temizlik veya kapatma komutu yok; yükleyici uygulamanın EXE'lerini çalıştırmaz. Tek istisna: kurma, güncelleme veya onarma bittikten sonra kullanıcı "Open" düğmesine basarsa (kural 10).
 - Ortak çekirdek uygulama adı bilmez. Yeni uygulama yalnız bir tanım dosyası ve paket ekler.
-- İlk sürümde yok: Karasu Hub, kod imzası, internetten güncelleme, kurulum sonunda uygulamayı açma, kullanıcı klasörlerindeki (`%APPDATA%`) veriyi silme.
+- İlk sürümde yok: Karasu Hub, kod imzası, internetten güncelleme, kullanıcı klasörlerindeki (`%APPDATA%`) veriyi silme.
+- Sonradan eklendi (2026-12-24, ilk gerçek kullanımdan önce): bitiş ekranından uygulamayı açma ve "uygulama açık" ekranı.
 
 ## Bozulmayacak kurallar
 1. Klasör yolları Windows'un bulunduğu sürücüden kurulur (`Program Files`, `ProgramData`); komut satırı, ortam değişkeni ve kayıt defterinden alınmaz. `SHGetKnownFolderPath` kullanılmaz, çünkü ortam değişkenlerine bakıyor. Açılışta ortam boşaltılıp Windows'un ihtiyaç duyduğu birkaç değişken yeniden yazılır.
@@ -18,13 +19,14 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 5. Kullanımdaki dosyanın asıl adı yeniden başlatmada silmeye verilmez; yalnız benzersiz yeni ad verilir.
 6. Betik, `cmd` ve geçici klasör yok.
 7. Çıkış kodlarının anlamı değişmez.
-8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz.
+8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz. `open-when-done` bu yüzden ikisine de yazılmaz (`Manifest::stored`); yalnız paketten okunur.
 9. Eski işlem kaydı kapanmadan yenisi yazılmaz.
+10. Uygulama yalnız şöyle başlatılır (`core/src/open.rs`): tanım `open-when-done` diyorsa, sonuç tam başarılıysa (kaldırmada, yarım veya başarısız sonuçta ve `--silent` ile asla) ve kullanıcı düğmeye basarsa; yalnız `Program Files` altındaki kurulu EXE; klasörler güvenilir; EXE'nin özeti kurulu listeyle aynı ve dosya, süreç oluşana kadar yazma ve silme paylaşımı olmadan açık tutulur; uygulama adı olarak tam yol (kabuk ve arama yolu yok), argüman yok, yükleyicinin temiz ortamı, çalışma klasörü `System32`, devredilen tutamaç yok. Yükleyicinin uygulama kilidini tutuşu o anda bitmiştir. Başlamazsa tek cümle söylenir, kurulum olduğu gibi kalır.
 
 ## Klasörler
 | Yer | Ne |
 |---|---|
-| `core/` | Bütün iş. `install.rs` kurma ve geri dönüş, `remove.rs` kaldırma, `definition.rs` tanım ve denetimi, `package.rs` paket, `secure.rs` klasör güveni, `autostart.rs` eski görevin çevrilmesi, `system.rs` Windows (ve testler için taklidi) |
+| `core/` | Bütün iş. `install.rs` kurma ve geri dönüş, `open.rs` bitince uygulamayı açma, `remove.rs` kaldırma, `definition.rs` tanım ve denetimi, `package.rs` paket, `secure.rs` klasör güveni, `autostart.rs` eski görevin çevrilmesi, `system.rs` Windows (ve testler için taklidi) |
 | `core/tests/windows.rs` | Tasarımın dayandığı Windows davranışları |
 | `core/tests/flow.rs` | Bütün akışlar; her adımda hata ve her adımda kesilme |
 | `setup/` | Pencere ve sessiz komutlar. `trial` özelliği: yönetici izinsiz, yalnız yanındaki `Trial PC` klasöründe çalışır; yayımlanan sürüme girmez |
@@ -45,6 +47,10 @@ Gerçek yükleyici:
 ```
 cargo run --release -p karasu-pack -- --definition app.toml --files klasör --icon app.ico --out paket
 ```
+
+## Pencere
+- Uygulama açıksa ekran, saatin yanındaki simgeye (gizliyse `^` arkasında) sağ tıklayıp Quit seçmeyi söyler. Uygulama kapanınca yükleyici kendisi devam eder (400 ms'de bir bakar); kurma, güncelleme, onarma ve kaldırmada aynı. Bekleme, işin durduğu belirtilerin aynısına bakar: kurulu sürümün kilidi ve EXE/DLL'leri, kaldırmada eski sürüm klasörü de. Uygulama zorla kapatılmaz. Metin tepsi uygulaması için yazıldı.
+- Bitiş ekranındaki "Open <ad>" uygulamayı açar ve yükleyiciyi kapatır.
 
 ## Sessiz çalıştırma
 `--install | --repair | --uninstall [--delete-settings]` ve `--silent`. `--delete-settings` yoksa ayarlar korunur. Standart çıktıda tek satır JSON: `{"format":1,"code":…,"notes":[…]}`.
@@ -76,6 +82,7 @@ Yalnız yükleyicinin kendi dosyası yeniden başlatma bekliyorsa kod 0'dır, do
 | `name` | görünen ad ve klasör adı. Sonradan değişirse güncelleme reddedilir |
 | `publisher`, `version`, `exe`, `website` | `version`: `26.12.3` veya `26.12.3-trial`; `website` isteğe bağlı |
 | `lock` | uygulamanın açıkken `LockFileEx` ile kilitlediği, ProgramData altındaki dosya |
+| `open-when-done` | isteğe bağlı, varsayılan `false`. Bitiş ekranında uygulamayı açan düğme (kural 10). Uygulama yükleyicinin yönetici haklarıyla başlar: **yalnız kendisi zaten yönetici hakkı isteyen uygulamalarda kullanılır.** İlk `[[data]]` satırından önce yazılır |
 | `[[data]]` | ProgramData klasörü: `files`, `settings` (korunabilir), `loaded` (Windows'un tutabileceği sürücü dosyaları). Üst klasör önce yazılır |
 | `[[old-program]]` | eski sürümlerin Program Files klasörü |
 | `[autostart]` | `task`, `arguments`, `old-exe` (eski görevin başlattığı EXE) |
@@ -86,6 +93,7 @@ Adlarda `#` bir rakam, `{n}` bir veya daha çok rakamdır. Klasörlerin ilk par�
 Karasu DPI'da önce şunlar gerekir:
 1. "Start with Windows" kurulu EXE'yi göstersin (`Program Files\Karasu\Karasu DPI\karasu-dpi.exe`), kopya çıkarmasın. Kurulu EXE `Program Files\KarasuDPI` klasörüne hiçbir şey yazmasın.
 2. Tanım dosyası depoya konsun ve "uygulamanın yazdığı her yol tanımda var mı" testi eklensin. Dosya yerleri değişirse tanım da aynı değişiklikte güncellensin.
+3. "Open" düğmesiyle açılan uygulama yükleyicinin temiz ortamını alır: yalnız `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`, `ProgramFiles`, `PATH` (System32), `TEMP` ve `TMP` (`Windows\Temp`). `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `USERNAME`, `COMPUTERNAME` yoktur ve uygulama bunlarsız doğru çalışmalı. Karasu DPI'ın rapor maskelemesi (`diag.rs`) kullanıcı ve bilgisayar adını `USERNAME` ve `COMPUTERNAME`'den alıyor: bu yolla açılan oturumda o adlar maskelenmez.
 
 Bugünkü dosya listesine göre taslak (`remove.rs`, `2868d1e`):
 ```toml
@@ -95,6 +103,7 @@ publisher = "Karasu"
 version = "26.12.3"
 exe = "karasu-dpi.exe"
 lock = "KarasuDPI/instance/tray.lock"
+open-when-done = true
 
 [[data]]
 folder = "KarasuDPI"
@@ -151,11 +160,13 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 ## Denetim (2026-12-23)
 Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız deneme sürümü için geçti, `8800949` ilk gerçek deneme için de geçti. Sonraki tek kod değişikliği küçük: başlamadan duran bir kaldırma, yarım kalmış görevi artık unutmuyor (testi var, ayrıca denetlenmedi).
 
+"Open" düğmesi ve bekleme ekranı bu denetimden **sonra** eklendi; denetçi bakmadı.
+
 **İlk gerçek denemenin koşulları:**
 1. EXE son koddan üretilsin; `check-trial.mjs` ve gerçek EXE'de `check-exe.mjs` geçsin.
 2. Bilgisayarda Karasu DPI varsa önce `C:\ProgramData\KarasuDPI` ve zamanlanmış görevi yedeklensin. Başarılı kurulum eski kopyayı siler ve görevi çevirir; geri dönüşü yoktur.
 3. Önce kaldırılabilir bir deneme sürümüyle: kur, onar, güncelle, kaldır, yeniden başlat. Her adımda klasör sahibi ve izinleri, Windows listesi, görev ve kalanlar kontrol edilsin.
-4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
+4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü, "Open" düğmesinin yönetici haklarıyla başlatması. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
 
 ## Sırada
 1. Kullanıcının örnek uygulamayla denemesi ve geri bildirimi.
