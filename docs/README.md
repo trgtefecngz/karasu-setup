@@ -21,7 +21,7 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 7. Çıkış kodlarının anlamı değişmez.
 8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz. `open-when-done` bu yüzden ikisine de yazılmaz (`Manifest::stored`); yalnız paketten okunur.
 9. Eski işlem kaydı kapanmadan yenisi yazılmaz.
-10. Uygulama yalnız şöyle başlatılır (`core/src/open.rs`): tanım `open-when-done` diyorsa, sonuç tam başarılıysa (kaldırmada, yarım veya başarısız sonuçta ve `--silent` ile asla) ve kullanıcı düğmeye basarsa; yalnız `Program Files` altındaki kurulu EXE; klasörler güvenilir; EXE'nin özeti kurulu listeyle aynı ve dosya, süreç oluşana kadar yazma ve silme paylaşımı olmadan açık tutulur; uygulama adı olarak tam yol (kabuk ve arama yolu yok), argüman yok, yükleyicinin temiz ortamı, çalışma klasörü `System32`, devredilen tutamaç yok. Yükleyicinin uygulama kilidini tutuşu o anda bitmiştir. Başlamazsa tek cümle söylenir, kurulum olduğu gibi kalır.
+10. Uygulama yalnız şöyle başlatılır (`core/src/open.rs`): tanım `open-when-done` diyorsa, sonuç tam başarılıysa (kaldırmada, yarım veya başarısız sonuçta ve `--silent` ile asla) ve kullanıcı düğmeye basarsa; yalnız `Program Files` altındaki kurulu EXE; klasörler güvenilir; EXE'nin özeti kurulu listeyle aynı ve dosya, süreç oluşana kadar yazma ve silme paylaşımı olmadan açık tutulur; uygulama adı olarak tam yol (kabuk ve arama yolu yok), argüman yok, normal bir yönetici başlatmasının ortamı (`CreateEnvironmentBlock`, yükleyicinin süreç belirteciyle; yükleyicinin kendi değişkenleri aktarılmaz, ortam kurulamazsa başlatılmaz), çalışma klasörü `System32`, devredilen tutamaç yok. Yükleyicinin uygulama kilidini tutuşu o anda bitmiştir. Başlamazsa tek cümle söylenir, kurulum olduğu gibi kalır.
 
 ## Klasörler
 | Yer | Ne |
@@ -93,7 +93,6 @@ Adlarda `#` bir rakam, `{n}` bir veya daha çok rakamdır. Klasörlerin ilk par�
 Karasu DPI'da önce şunlar gerekir:
 1. "Start with Windows" kurulu EXE'yi göstersin (`Program Files\Karasu\Karasu DPI\karasu-dpi.exe`), kopya çıkarmasın. Kurulu EXE `Program Files\KarasuDPI` klasörüne hiçbir şey yazmasın.
 2. Tanım dosyası depoya konsun ve "uygulamanın yazdığı her yol tanımda var mı" testi eklensin. Dosya yerleri değişirse tanım da aynı değişiklikte güncellensin.
-3. "Open" düğmesiyle açılan uygulama yükleyicinin temiz ortamını alır: yalnız `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`, `ProgramFiles`, `PATH` (System32), `TEMP` ve `TMP` (`Windows\Temp`). `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `USERNAME`, `COMPUTERNAME` yoktur ve uygulama bunlarsız doğru çalışmalı. Karasu DPI'ın rapor maskelemesi (`diag.rs`) kullanıcı ve bilgisayar adını `USERNAME` ve `COMPUTERNAME`'den alıyor: bu yolla açılan oturumda o adlar maskelenmez.
 
 Bugünkü dosya listesine göre taslak (`remove.rs`, `2868d1e`):
 ```toml

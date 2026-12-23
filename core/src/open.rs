@@ -7,21 +7,25 @@
 
 use crate::install::installed;
 use crate::package::sha256;
-use crate::places::{environment, join, system_dir};
+use crate::places::{join, system_dir};
 use crate::secure::wide;
 use crate::{failed, files, on, Job, Result, Stop};
+use std::ffi::c_void;
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
-use std::ptr::null;
+use std::ptr::{null, null_mut};
 use windows_sys::Win32::Foundation::CloseHandle;
+use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
     FILE_SHARE_READ,
 };
+use windows_sys::Win32::System::Environment::{CreateEnvironmentBlock, DestroyEnvironmentBlock};
 use windows_sys::Win32::System::Threading::{
-    CreateProcessW, CREATE_UNICODE_ENVIRONMENT, PROCESS_INFORMATION, STARTUPINFOW,
+    CreateProcessW, GetCurrentProcess, OpenProcessToken, CREATE_UNICODE_ENVIRONMENT,
+    PROCESS_INFORMATION, STARTUPINFOW,
 };
 
 /// Start the installed app with this id and return the number of its process. The setup must not
@@ -56,29 +60,52 @@ pub fn open(job: &Job, id: &str) -> Result<u32> {
     start(&path).map_err(on(&path, "start"))
 }
 
+/// The variables a normal elevated start would give the app. Windows builds them anew for the user
+/// of our token; none is taken over from this process, whose own are cleaned.
+struct Variables(*mut c_void);
+
+impl Variables {
+    fn of_our_user() -> io::Result<Variables> {
+        let mut token = null_mut();
+        // SAFETY: our own process and a valid out pointer.
+        if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE, &mut token) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut block = null_mut();
+        // SAFETY: a valid out pointer and a live token; 0 takes nothing from this process. The
+        // token is closed once.
+        unsafe {
+            let ok = CreateEnvironmentBlock(&mut block, token, 0);
+            // Read before anything else can change it.
+            let made = if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(Variables(block)) };
+            CloseHandle(token);
+            made
+        }
+    }
+}
+
+impl Drop for Variables {
+    fn drop(&mut self) {
+        // SAFETY: made by CreateEnvironmentBlock and destroyed once.
+        unsafe { DestroyEnvironmentBlock(self.0) };
+    }
+}
+
 /// No shell, no search for the program, no arguments, no handle of ours, and nothing from the
-/// environment or the current folder of whoever started the setup.
+/// variables or the current folder of whoever started the setup.
 fn start(exe: &Path) -> io::Result<u32> {
     let name = wide(exe);
     // What the program sees as its own name. In quotes: a path with a space is one word.
     let mut line: Vec<u16> =
         "\"".encode_utf16().chain(name[..name.len() - 1].iter().copied()).chain("\"\0".encode_utf16()).collect();
-    let mut variables = environment().to_vec();
-    variables.sort_by_key(|(name, _)| name.to_ascii_uppercase());
-    let mut block = Vec::new();
-    for (name, value) in variables {
-        let mut one = std::ffi::OsString::from(name);
-        one.push("=");
-        one.push(value);
-        block.extend(wide(one));
-    }
-    block.push(0);
+    // Without them there is no start: the app would not be what the user knows.
+    let variables = Variables::of_our_user()?;
     let folder = wide(system_dir());
     // SAFETY: plain structures, for which all zero is a valid value.
     let (mut startup, mut made): (STARTUPINFOW, PROCESS_INFORMATION) = unsafe { std::mem::zeroed() };
     startup.cb = size_of::<STARTUPINFOW>() as u32;
-    // SAFETY: NUL-terminated texts, the command line in a buffer that may be written to, a block
-    // of variables that ends with two NULs, and valid structures.
+    // SAFETY: NUL-terminated texts, the command line in a buffer that may be written to, a live
+    // block of variables in Unicode, and valid structures.
     let ok = unsafe {
         CreateProcessW(
             name.as_ptr(),
@@ -87,7 +114,7 @@ fn start(exe: &Path) -> io::Result<u32> {
             null(),
             0,
             CREATE_UNICODE_ENVIRONMENT,
-            block.as_ptr().cast(),
+            variables.0,
             folder.as_ptr(),
             &startup,
             &mut made,

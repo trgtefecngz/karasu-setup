@@ -2,7 +2,6 @@
 
 use crate::definition::Definition;
 use crate::secure::{Rules, RULES};
-use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -99,22 +98,6 @@ impl Places {
     }
 }
 
-/// The little Windows itself needs, for us and for what we start. None of it from the user.
-pub(crate) fn environment() -> [(&'static str, OsString); 8] {
-    let windows = windows_dir();
-    let drive = windows.ancestors().last().unwrap_or(&windows).to_path_buf();
-    [
-        ("SystemRoot", windows.clone().into()),
-        ("windir", windows.clone().into()),
-        ("SystemDrive", drive.display().to_string().trim_end_matches('\\').into()),
-        ("ProgramData", drive.join("ProgramData").into()),
-        ("ProgramFiles", drive.join("Program Files").into()),
-        ("PATH", system_dir().into()),
-        ("TEMP", windows.join("Temp").into()),
-        ("TMP", windows.join("Temp").into()),
-    ]
-}
-
 /// Replace the environment by the little Windows itself needs. Programs without administrator
 /// rights can set these variables for us, and parts of Windows look for folders in them.
 pub fn clean_environment() {
@@ -125,9 +108,16 @@ pub fn clean_environment() {
             std::env::remove_var(name);
         }
     }
-    for (name, value) in environment() {
-        std::env::set_var(name, value);
-    }
+    let windows = windows_dir();
+    let drive = windows.ancestors().last().unwrap_or(&windows).to_path_buf();
+    std::env::set_var("SystemRoot", &windows);
+    std::env::set_var("windir", &windows);
+    std::env::set_var("SystemDrive", drive.display().to_string().trim_end_matches('\\'));
+    std::env::set_var("ProgramData", drive.join("ProgramData"));
+    std::env::set_var("ProgramFiles", drive.join("Program Files"));
+    std::env::set_var("PATH", system_dir());
+    std::env::set_var("TEMP", windows.join("Temp"));
+    std::env::set_var("TMP", windows.join("Temp"));
 }
 
 /// `path` has `/` between its parts, which were checked to be names.

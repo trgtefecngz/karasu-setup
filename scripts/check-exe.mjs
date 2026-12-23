@@ -23,6 +23,6 @@ const level = /requestedExecutionLevel level="(\w+)"/.exec(b.toString('latin1'))
 console.log({ level, flags: '0x' + flags.toString(16), delayed: later, named: now.join(' ') });
 assert.equal(level, trial ? 'asInvoker' : 'requireAdministrator');
 assert.equal(flags, 0x800);
-assert.ok(!now.includes('advapi32.dll') && !now.includes('cryptbase.dll'));
+assert.ok(!['advapi32.dll', 'cryptbase.dll', 'userenv.dll'].some(n => now.includes(n)));
 assert.equal(b.includes('Trial PC'), trial);
 console.log('good');

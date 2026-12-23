@@ -86,5 +86,8 @@ PRODUCTVERSION {numbers},0
     // One function of advapi32.dll lives in CRYPTBASE.dll. Windows would look for that one beside
     // the exe before `main`, in spite of the flag. Found in Karasu DPI.
     println!("cargo:rustc-link-arg-bins=/DELAYLOAD:advapi32.dll");
+    // Only for the app that is opened at the end. What userenv.dll needs itself is not covered by
+    // the flag either, so it is loaded when it is asked for, after `main` has set the folders.
+    println!("cargo:rustc-link-arg-bins=/DELAYLOAD:userenv.dll");
     println!("cargo:rustc-link-arg-bins=delayimp.lib");
 }

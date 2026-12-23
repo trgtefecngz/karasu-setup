@@ -1041,7 +1041,7 @@ fn a_held_journal_is_halfway_too() {
     r.is_whole("1.1.0");
 }
 
-/// The hash of the fake program is all that `open` looks at; only `really_opened` runs one.
+/// The hash of the fake program is all that `open` looks at here; `tests/open.rs` runs a real one.
 #[test]
 fn the_app_is_opened_only_while_it_is_held_and_its_lock_is_free() {
     let r = rig();
@@ -1114,51 +1114,4 @@ fn the_key_is_in_neither_the_list_nor_the_journal() {
     };
     install(&r.job(&rewrite), &Source { package: &bytes, setup: None }).unwrap();
     assert_eq!(kept(), first);
-}
-
-#[test]
-fn really_opened() {
-    let r = rig();
-    let source = r.dir.path().join("app.rs");
-    // Says what it was started with, and whether it gets its lock.
-    fs::write(&source, r#"
-use std::{env, fs};
-fn main() {
-    let exe = env::current_exe().unwrap();
-    let pc = exe.ancestors().nth(4).unwrap();
-    let lock = fs::File::options().read(true).write(true)
-        .open(pc.join("ProgramData/KarasuTest/instance/app.lock")).unwrap();
-    let mut said = format!("locked={}\ncwd={}\nargs={:?}\n", lock.try_lock().is_ok(),
-        env::current_dir().unwrap().display(), env::args().collect::<Vec<_>>());
-    let mut names: Vec<_> = env::vars().map(|(n, v)| format!("env {n}={v}")).collect();
-    names.sort();
-    said.push_str(&names.join("\n"));
-    fs::write(exe.with_extension("new"), said).unwrap();
-    fs::rename(exe.with_extension("new"), exe.with_extension("said")).unwrap();
-}
-"#).unwrap();
-    let built = r.dir.path().join("app.exe");
-    let done = Command::new("rustc").arg(&source).arg("-o").arg(&built).status().unwrap();
-    assert!(done.success());
-    let bytes = build(definition("1.0.0"), &[("karasu-test.exe".into(), fs::read(&built).unwrap())]).unwrap();
-    install(&r.job(&go), &Source { package: &bytes, setup: Some(b"setup") }).unwrap();
-    r.write(r.data("instance/app.lock"), "");
-    assert!(open(&r.job(&go), ID).unwrap() > 0);
-    let said = r.app("karasu-test.said");
-    for _ in 0..200 {
-        if said.exists() {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    let said = fs::read_to_string(said).unwrap();
-    assert!(said.contains("locked=true\n"), "{said}");
-    let system = karasu_setup_core::places::system_dir();
-    assert!(said.contains(&format!("cwd={}\n", system.display())), "{said}");
-    // Its own name, in one piece, and nothing else.
-    let exe = r.app("karasu-test.exe").display().to_string();
-    assert!(said.contains(&format!("args={:?}\n", [exe])), "{said}");
-    let names: Vec<_> = said.lines().filter_map(|l| l.strip_prefix("env ")?.split_once('=')).map(|(n, _)| n).collect();
-    let ours = ["PATH", "ProgramData", "ProgramFiles", "SystemDrive", "SystemRoot", "TEMP", "TMP", "windir"];
-    assert_eq!(names, ours, "{said}");
 }
