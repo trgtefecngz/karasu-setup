@@ -8,6 +8,11 @@ use karasu_setup_core::remove::{has_settings, remove};
 use karasu_setup_core::system::System;
 use karasu_setup_core::{version, Job, Outcome, Stop};
 use std::cmp::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::time::Duration;
+
+/// How often the waiting page looks whether the app is still open.
+const LOOK: Duration = Duration::from_millis(400);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Task {
@@ -135,8 +140,44 @@ impl Setup {
         has_settings(&self.job(), &self.manifest)
     }
 
-    pub fn app_is_open(&self) -> bool {
-        install::app_is_open(&self.job(), &self.manifest)
+    fn app_is_open(&self, task: Task) -> bool {
+        install::app_is_open(&self.job(), &self.manifest, matches!(task, Task::Remove { .. }))
+    }
+
+    /// `run`, but an open app is not the end of it: waits until it is closed and goes on by
+    /// itself, unless `waiting` is cleared first. `open` is told true when the waiting begins and
+    /// false when the work goes on.
+    pub fn run_when_closed(&self, task: Task, waiting: &AtomicBool, open: &dyn Fn(bool)) -> Result<Outcome, Stop> {
+        loop {
+            let done = self.run(task);
+            if done != Err(Stop::AppOpen) {
+                return done;
+            }
+            open(true);
+            loop {
+                // Always a pause first: should the two ever disagree, this does not spin.
+                std::thread::sleep(LOOK);
+                if !waiting.load(Relaxed) {
+                    return done;
+                }
+                if !self.app_is_open(task) {
+                    break;
+                }
+            }
+            open(false);
+        }
+    }
+
+    /// May the finished page offer to open the app? Only where the definition says so, and only
+    /// after an installation or a repair that is wholly done.
+    pub fn offers_open(&self, task: Task, done: &Result<Outcome, Stop>) -> bool {
+        self.manifest.definition.open_when_done
+            && !matches!(task, Task::Remove { .. })
+            && code(done.as_ref()) == Code::Done
+    }
+
+    pub fn open_app(&self) -> Result<(), Stop> {
+        karasu_setup_core::open::open(&self.job(), self.id()).map(|_| ())
     }
 
     pub fn run(&self, task: Task) -> Result<Outcome, Stop> {
@@ -149,5 +190,160 @@ impl Setup {
                 remove(&self.job(), self.id(), Some(&package), keep)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use karasu_setup_core::definition::{Definition, Folder};
+    use karasu_setup_core::package::build;
+    use karasu_setup_core::places::join;
+    use karasu_setup_core::system::Pretend;
+    use std::borrow::Cow;
+    use std::cell::{Cell, RefCell};
+    use std::fs::{self, File};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    use std::time::Instant;
+
+    fn folder(name: &str, files: &[&str]) -> Folder {
+        Folder { folder: name.into(), files: files.iter().map(|s| s.to_string()).collect(), ..Folder::default() }
+    }
+
+    fn definition(version: &str, lock: &str) -> Definition {
+        Definition {
+            id: "karasu-test".into(),
+            name: "Karasu Test".into(),
+            publisher: "Karasu".into(),
+            version: version.into(),
+            exe: "karasu-test.exe".into(),
+            website: None,
+            lock: Some(format!("KarasuTest/{lock}/app.lock")),
+            open_when_done: true,
+            data: vec![
+                folder("KarasuTest", &[]),
+                folder("KarasuTest/instance", &["app.lock"]),
+                folder("KarasuTest/other", &["app.lock"]),
+            ],
+            old_program: vec![folder("KarasuTest", &["karasu-test.exe"])],
+            autostart: None,
+        }
+    }
+
+    /// The setup of one version in the folders below `root`.
+    fn setup(root: &Path, definition: Definition) -> Setup {
+        let exe = format!("app {}", definition.version).into_bytes();
+        let package = build(definition, &[("karasu-test.exe".into(), exe)]).unwrap();
+        let manifest = Package::open(&package).unwrap().manifest;
+        Setup {
+            places: Places::below(&root.join("pc")).unwrap(),
+            system: Box::new(Pretend::new(&root.join("windows")).unwrap()),
+            source: Source { package: Cow::Owned(package), setup: Some(b"setup".to_vec()) },
+            manifest,
+        }
+    }
+
+    fn running_lock(s: &Setup, lock: &str) -> File {
+        let path = join(&s.places.program_data, &format!("KarasuTest/{lock}/app.lock"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let f = File::options().read(true).write(true).create(true).truncate(false).share_mode(3).open(path).unwrap();
+        f.lock().unwrap();
+        f
+    }
+
+    /// Runs the task while `held` stands for the open app, which is closed after a while.
+    fn close_later<T: Send + 'static>(s: &Setup, task: Task, held: T, close: fn(T)) {
+        let after = Duration::from_millis(1300);
+        let start = Instant::now();
+        let closing = std::thread::spawn(move || {
+            std::thread::sleep(after);
+            close(held);
+        });
+        let said = RefCell::new(Vec::new());
+        let done = s.run_when_closed(task, &AtomicBool::new(true), &|open| said.borrow_mut().push(open));
+        closing.join().unwrap();
+        done.unwrap_or_else(|e| panic!("{task:?}: {e:?}"));
+        assert!(start.elapsed() >= after, "{task:?} did not wait");
+        // Once: the page that waits and the work agree on what "open" means.
+        assert_eq!(said.into_inner(), [true, false], "{task:?}");
+    }
+
+    const REMOVE: Task = Task::Remove { keep: false };
+
+    #[test]
+    fn it_goes_on_by_itself_when_the_app_is_closed() {
+        let t = tempfile::tempdir().unwrap();
+        let (one, two) = (setup(t.path(), definition("1.0.0", "instance")), setup(t.path(), definition("1.1.0", "instance")));
+        let open = |s: &Setup| running_lock(s, "instance");
+        close_later(&one, Task::Install, open(&one), drop);
+        close_later(&two, Task::Install, open(&two), drop);
+        close_later(&two, Task::Repair, open(&two), drop);
+        close_later(&two, REMOVE, open(&two), drop);
+    }
+
+    #[test]
+    fn the_installed_version_says_where_its_lock_is() {
+        let t = tempfile::tempdir().unwrap();
+        setup(t.path(), definition("1.0.0", "instance")).run(Task::Install).unwrap();
+        // The next version keeps its lock elsewhere; the open app is still the old one.
+        let two = setup(t.path(), definition("1.1.0", "other"));
+        close_later(&two, Task::Install, running_lock(&two, "instance"), drop);
+    }
+
+    #[test]
+    fn a_removal_waits_for_the_program_of_an_earlier_version() {
+        let t = tempfile::tempdir().unwrap();
+        let s = setup(t.path(), definition("1.0.0", "instance"));
+        s.run(Task::Install).unwrap();
+        let old = s.places.program("KarasuTest").join("karasu-test.exe");
+        fs::create_dir_all(old.parent().unwrap()).unwrap();
+        fs::copy(r"C:\Windows\System32\PING.EXE", &old).unwrap();
+        let running = std::process::Command::new(&old)
+            .args(["-n", "60", "127.0.0.1"])
+            .current_dir(r"C:\Windows\System32")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        close_later(&s, REMOVE, running, |mut p| {
+            p.kill().unwrap();
+            p.wait().unwrap();
+        });
+    }
+
+    #[test]
+    fn the_waiting_can_be_given_up() {
+        let t = tempfile::tempdir().unwrap();
+        let s = setup(t.path(), definition("1.0.0", "instance"));
+        let _open = running_lock(&s, "instance");
+        let waiting = AtomicBool::new(true);
+        let said = Cell::new(0);
+        let done = s.run_when_closed(Task::Install, &waiting, &|_| {
+            said.set(said.get() + 1);
+            waiting.store(false, Relaxed);
+        });
+        assert_eq!((done, said.get()), (Err(Stop::AppOpen), 1));
+        assert!(s.state().unwrap().is_none());
+    }
+
+    #[test]
+    fn opening_is_offered_only_after_a_finished_work_and_with_the_key() {
+        let t = tempfile::tempdir().unwrap();
+        let mut s = setup(t.path(), definition("1.0.0", "instance"));
+        let done = Ok(Outcome::default());
+        assert!(s.offers_open(Task::Install, &done));
+        assert!(s.offers_open(Task::Repair, &done));
+        assert!(!s.offers_open(REMOVE, &done));
+        for bad in [
+            Ok(Outcome { partial: true, ..Outcome::default() }),
+            Ok(Outcome { restart: true, ..Outcome::default() }),
+            Err(Stop::AppOpen),
+            Err(Stop::Failed { what: "x".into(), why: "y".into() }),
+            Err(Stop::Unfinished { what: "x".into(), why: "y".into() }),
+        ] {
+            assert!(!s.offers_open(Task::Install, &bad), "{bad:?}");
+        }
+        s.manifest.definition.open_when_done = false;
+        assert!(!s.offers_open(Task::Install, &done));
     }
 }

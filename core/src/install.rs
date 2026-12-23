@@ -167,10 +167,22 @@ pub(crate) fn lock_app(job: &Job, m: &Manifest) -> Result<Option<File>> {
     }
 }
 
-/// Is the app open? For the page that waits until it is closed.
-pub fn app_is_open(job: &Job, m: &Manifest) -> bool {
+/// Is the app open? For the page that waits until it is closed. It looks for the same signs an
+/// installation or a removal stops at, or the page would go on while they still refuse.
+pub fn app_is_open(job: &Job, m: &Manifest, removing: bool) -> bool {
+    // The installed version may have its lock and its programs elsewhere than the one we bring.
+    let there = installed(job, &m.definition.id).ok().flatten();
+    let m = there.as_ref().unwrap_or(m);
+    // A removal also waits for a program of an earlier version, which may not know the lock.
+    let earlier = |f: &Folder| {
+        let path = job.places.program(&f.folder);
+        let entries = std::fs::read_dir(&path).into_iter().flatten().flatten();
+        let names: Vec<String> = entries.filter_map(|e| e.file_name().into_string().ok()).collect();
+        files::runs(&path, names.iter().map(String::as_str))
+    };
     matches!(lock_app(job, m), Err(Stop::AppOpen))
         || files::runs(&job.places.app(&m.definition), paths(m))
+        || (removing && m.definition.old_program.iter().any(earlier))
 }
 
 /// The folders down to the Start menu, held in their place. An error when one is a link.

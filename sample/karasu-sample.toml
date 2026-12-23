@@ -4,6 +4,9 @@ publisher = "Karasu"
 version = "1.0.0"
 exe = "karasu-sample.exe"
 lock = "KarasuSample/instance/app.lock"
+# The app is opened with the rights of the setup, so a real app may only say this when it needs
+# administrator rights itself. The sample says it so that the button can be tried in a trial.
+open-when-done = true
 
 [[data]]
 folder = "KarasuSample"

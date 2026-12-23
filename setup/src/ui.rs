@@ -8,7 +8,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 slint::include_modules!();
 
@@ -21,6 +20,8 @@ enum Do {
     Close,
     Run(Task),
     AskRemove,
+    /// Open the app and close the setup.
+    Open,
     /// Back to the first page.
     Start,
     /// Stop waiting for the app to be closed.
@@ -67,7 +68,7 @@ fn start(w: &Setup, s: &State, app: &App) {
     let d = &app.manifest.definition;
     let offer = match app.offer() {
         Ok(o) => o,
-        Err(stop) => return result(w, s, (&d.name, &d.version), Task::Install, &Err(stop)),
+        Err(stop) => return result(w, s, (&d.name, &d.version), Task::Install, &Err(stop), false),
     };
     let name = &d.name;
     let (heading, text, first, second) = match &offer {
@@ -132,20 +133,22 @@ fn working(w: &Setup, s: &State, name: &str, task: Task) {
     });
 }
 
-fn open(w: &Setup, s: &State, name: &str) {
+fn close_first(w: &Setup, s: &State, name: &str) {
     put(w, s, View {
         page: Page::Open,
-        heading: format!("Close {name} first"),
-        text: "If you do not see a window, look for its icon near the clock, right-click it and choose Quit. \
-               This continues by itself as soon as the app is closed."
-            .into(),
+        heading: format!("Close {name} to continue"),
+        text: format!(
+            "Right-click the {name} icon next to the clock and choose Quit. If you do not see the icon, \
+             click ^ there first.\nSetup then goes on by itself."
+        ),
         tone: Tone::Warning,
         first: ("", Do::Nothing),
         second: ("Cancel", Do::StopWaiting),
     });
 }
 
-fn result(w: &Setup, s: &State, (name, version): (&str, &str), task: Task, done: &Result<Outcome, Stop>) {
+/// `offer`: the button that opens the app is there.
+fn result(w: &Setup, s: &State, (name, version): (&str, &str), task: Task, done: &Result<Outcome, Stop>, offer: bool) {
     let code = code(done.as_ref());
     s.code.set(code);
     let notes = done.as_ref().map_or_else(|_| vec![], |o| o.notes.iter().map(|n| words::note(n).into()).collect());
@@ -181,23 +184,35 @@ fn result(w: &Setup, s: &State, (name, version): (&str, &str), task: Task, done:
             let tone = if o.restart { Tone::Warning } else { Tone::Good };
             (tone, format!("{name} was removed"), text, ("Close", Do::Close), ("", Do::Nothing))
         }
-        (Ok(_), Task::Repair) => (
+        (Ok(_), Task::Repair | Task::Install) => (
             Tone::Good,
-            format!("{name} was repaired"),
-            "Open it from the Start menu.".into(),
-            ("Close", Do::Close),
-            ("", Do::Nothing),
-        ),
-        (Ok(_), Task::Install) => (
-            Tone::Good,
-            format!("{name} {version} is installed"),
+            match task {
+                Task::Repair => format!("{name} was repaired"),
+                _ => format!("{name} {version} is installed"),
+            },
             "Open it from the Start menu.".into(),
             ("Close", Do::Close),
             ("", Do::Nothing),
         ),
     };
+    let button = format!("Open {name}");
+    let (text, first, second) = if offer {
+        ("You can also open it later from the Start menu.".into(), (button.as_str(), Do::Open), first)
+    } else {
+        (text, first, second)
+    };
     w.set_notes(list(notes));
     put(w, s, View { page: Page::Result, heading, text, tone, first, second });
+}
+
+/// The app could not be opened: the finished page stays, with one sentence about that.
+fn not_opened(w: &Setup, s: &State, name: &str) {
+    w.set_text(format!("{name} could not be opened from here, so open it from the Start menu.").into());
+    w.set_primary("Close".into());
+    w.set_secondary("".into());
+    s.first.set(Do::Close);
+    s.second.set(Do::Nothing);
+    w.invoke_focus_page();
 }
 
 fn window(name: &str) -> Option<Setup> {
@@ -221,7 +236,7 @@ fn state(remove_only: bool) -> Rc<State> {
 pub fn broken(stop: &Stop) -> Code {
     let Some(w) = window("Karasu") else { return Code::Failed };
     let s = state(false);
-    result(&w, &s, ("The app", ""), Task::Install, &Err(stop.clone()));
+    result(&w, &s, ("The app", ""), Task::Install, &Err(stop.clone()), false);
     w.set_primary("Close".into());
     w.set_secondary("".into());
     w.on_first(|| {
@@ -254,23 +269,14 @@ fn work(w: &Setup, s: &State, app: &Arc<App>, task: Task) {
     s.waiting.store(true, Ordering::Relaxed);
     let (weak, app, waiting) = (w.as_weak(), app.clone(), s.waiting.clone());
     std::thread::spawn(move || {
-        let done = loop {
-            let done = app.run(task);
-            if done != Err(Stop::AppOpen) {
-                break done;
-            }
+        let done = app.run_when_closed(task, &waiting, &|open| {
             let n = name.clone();
-            let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| open(&w, s, &n)));
-            while waiting.load(Ordering::Relaxed) && app.app_is_open() {
-                std::thread::sleep(Duration::from_millis(400));
-            }
-            if !waiting.load(Ordering::Relaxed) {
-                break Err(Stop::AppOpen);
-            }
-            let n = name.clone();
-            let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| working(&w, s, &n, task)));
-        };
-        let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| result(&w, s, (&name, &version), task, &done)));
+            let _ = weak.upgrade_in_event_loop(move |w| {
+                with_state(|s| if open { close_first(&w, s, &n) } else { working(&w, s, &n, task) })
+            });
+        });
+        let offer = app.offers_open(task, &done);
+        let _ = weak.upgrade_in_event_loop(move |w| with_state(|s| result(&w, s, (&name, &version), task, &done, offer)));
     });
 }
 
@@ -293,6 +299,14 @@ pub fn show(app: App, task: Option<Task>) -> Code {
                 Do::Run(task) => work(&w, &s, &app, task),
                 Do::AskRemove => ask_remove(&w, &s, &app),
                 Do::Start => start(&w, &s, &app),
+                Do::Open => match app.open_app() {
+                    Ok(()) => {
+                        // A second click that waits its turn starts no second one.
+                        s.first.set(Do::Nothing);
+                        let _ = slint::quit_event_loop();
+                    }
+                    Err(_) => not_opened(&w, &s, &app.manifest.definition.name),
+                },
                 Do::StopWaiting => s.waiting.store(false, Ordering::Relaxed),
             }
         })
@@ -364,12 +378,17 @@ pub fn shots(folder: &std::path::Path) -> Code {
             });
         })),
         ("working", Box::new(|| working(&w, &s, name, Task::Install))),
-        ("open", Box::new(|| open(&w, &s, name))),
-        ("installed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Ok(Outcome::default())))),
-        ("removed", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { kept: true, ..Outcome::default() })))),
-        ("partial", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { partial: true, notes: notes.clone(), ..Outcome::default() })))),
-        ("failed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Err(Stop::Failed { what: format!("move {}", long(1).display()), why: "Erişim engellendi. (os error 5)".into() })))),
-        ("untrusted", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Err(Stop::Untrusted(long(1)))))),
+        ("open", Box::new(|| close_first(&w, &s, name))),
+        ("installed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Ok(Outcome::default()), false))),
+        ("installed-open", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Ok(Outcome::default()), true))),
+        ("not-opened", Box::new(|| {
+            result(&w, &s, (name, "1.1.0"), Task::Install, &Ok(Outcome::default()), true);
+            not_opened(&w, &s, name);
+        })),
+        ("removed", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { kept: true, ..Outcome::default() }), false))),
+        ("partial", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Ok(Outcome { partial: true, notes: notes.clone(), ..Outcome::default() }), false))),
+        ("failed", Box::new(|| result(&w, &s, (name, "1.1.0"), Task::Install, &Err(Stop::Failed { what: format!("move {}", long(1).display()), why: "Erişim engellendi. (os error 5)".into() }), false))),
+        ("untrusted", Box::new(|| result(&w, &s, (name, "1.1.0"), remove, &Err(Stop::Untrusted(long(1))), false))),
     ];
     let _ = std::fs::create_dir_all(folder);
     let _ = w.show();
