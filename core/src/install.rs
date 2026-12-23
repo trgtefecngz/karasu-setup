@@ -294,7 +294,7 @@ fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Resu
     let mut journal = Journal {
         format: FORMAT,
         phase: Phase::Staging,
-        new: new.clone(),
+        new: new.stored(),
         old,
         had_app: files::there(&app),
         had_own: files::there(&own),
@@ -356,7 +356,7 @@ fn stage(job: &Job, source: &Source, package: &Package, j: &Journal, work: &Path
         let own = j.folder(work, "own-new");
         job.step("stage the setup")?;
         let _held = files::make(&own, rules.open, rules)?;
-        let list = serde_json::to_vec_pretty(&package.manifest).map_err(|e| failed("write the list", e))?;
+        let list = serde_json::to_vec_pretty(&j.new).map_err(|e| failed("write the list", e))?;
         for (name, bytes) in [(OWN_EXE, setup), (OWN_PACKAGE, source.package), (OWN_MANIFEST, &list)] {
             put(&own.join(name), bytes, &sha256(bytes))?;
         }

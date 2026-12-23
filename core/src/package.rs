@@ -56,6 +56,15 @@ impl Manifest {
         Ok(())
     }
 
+    /// The form written to `installed.json` and the journal: without the keys that only the
+    /// running setup needs. An older setup would not know them there, which asks for a new
+    /// `format`.
+    pub(crate) fn stored(&self) -> Manifest {
+        let mut m = self.clone();
+        m.definition.open_when_done = false;
+        m
+    }
+
     pub fn size(&self) -> u64 {
         self.files.iter().map(|f| f.size).sum()
     }

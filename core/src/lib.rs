@@ -4,7 +4,8 @@
 //! All of this runs with administrator rights. The rules it keeps:
 //! - Folders come from Windows, never from the command line, the environment or the registry.
 //! - Only names the definition lists are deleted. Links are never followed.
-//! - No program of the app is ever started, and no script.
+//! - No script is ever started, and no program of the app but the one the user asks for on the
+//!   finished page (`open`), and only where the definition says so.
 //! - A new version is complete on the disk before the old one is touched, and a journal says how
 //!   to go back (or to the end) when the work was cut short.
 
@@ -13,6 +14,7 @@ pub mod definition;
 pub mod files;
 pub mod install;
 pub mod journal;
+pub mod open;
 pub mod package;
 pub mod places;
 pub mod remove;
