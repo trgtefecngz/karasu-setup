@@ -151,7 +151,7 @@ impl Definition {
                 ensure(ours(&f.folder), &format!("{what}: {} is not a Karasu folder", f.folder))?;
                 ensure(!same(&f.folder), &format!("{what}: {} is there twice", f.folder))?;
                 if let Some((parent, _)) = f.folder.rsplit_once('/') {
-                    ensure(same(parent), &format!("{what}: {parent} has to come before {}", f.folder))?;
+                    ensure(list[..i].iter().any(|o| o.folder == parent), &format!("{what}: {parent} has to come before {}", f.folder))?;
                 }
                 for p in f.files.iter().chain(&f.settings).chain(&f.loaded) {
                     ensure(pattern_ok(p), &format!("{what}: {p} is not a safe name"))?;

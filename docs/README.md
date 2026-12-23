@@ -143,6 +143,8 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - Elektrik tam klasörler yer değiştirirken kesilirse uygulama açılmaz; yükleyici yeniden açılınca eski sürüm döner.
 - Kurulu yükleyici kendini kaldırınca `Karasu\Setup\removed-….exe` yeniden başlatmaya kadar kalır.
 - İşlem kaydı okunamayacak kadar bozulursa içindekiler `Karasu\Setup\state\unreadable-…` altında bırakılır ve yeri söylenir.
+- `ProgramData` başka yere bağlantıyla taşınmışsa oradaki veriye dokunulmaz.
+- Kesilen bir geçişte görev yeniden kurulduktan hemen sonra kullanıcı "Start with Windows" ayarını kapatırsa, sonraki yükleyici onu bir kez daha açabilir.
 - Her kullanıcı kurulu EXE'yi okuyup açık tutabilir ve işi geciktirebilir; hiçbir şey bozulmaz.
 
 ## Sırada

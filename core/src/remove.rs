@@ -103,7 +103,11 @@ pub fn remove(job: &Job, id: &str, package: Option<&Package>, keep_settings: boo
 }
 
 fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Result<Outcome> {
-    let mut out = Outcome { notes: install::recover(job, id)?, ..Outcome::default() };
+    let before = install::recover(job, id)?;
+    // A task that is still to be made again is not wanted any more.
+    install::close(&job.places.work(id));
+    let mut out = Outcome { notes: before.notes, ..Outcome::default() };
+    let earlier = out.notes.len();
     let list = match installed(job, id)? {
         Some(m) => m,
         None => {
@@ -123,9 +127,9 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     // First a look at everything.
     let lock = install::lock_or_foreign(job, &list)?;
     let mut data = Vec::new();
-    let mut foreign: Vec<&str> = Vec::new();
     for f in &d.data {
-        if foreign.iter().any(|o| f.folder.starts_with(&format!("{o}/"))) {
+        // Only below a folder we hold: a link could take the place of one that is missing.
+        if !below_held(f, &data) {
             continue;
         }
         let path = job.places.data(&f.folder);
@@ -135,16 +139,20 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
             // Anybody can make a folder in ProgramData before the app does. That must not keep
             // the app here for ever, and what is in it is not ours to judge.
             Err(Stop::Link(p) | Stop::Untrusted(p)) if p == path => {
-                foreign.push(&f.folder);
                 out.notes.push(Note::Foreign(p));
             }
             Err(e) => return Err(e),
         }
     }
     let mut programs = Vec::new();
-    for f in d.old_program.iter().rev() {
-        programs.extend(look(job, &job.places.program(&f.folder), f, &d.old_program)?);
+    for f in &d.old_program {
+        if below_held(f, &programs) {
+            if let Some(held) = look(job, &job.places.program(&f.folder), f, &d.old_program)? {
+                programs.push((f, held));
+            }
+        }
     }
+    let programs: Vec<Held> = programs.into_iter().rev().map(|(_, held)| held).collect();
     let app = job.places.app(d);
     files::hold(&app, &job.places.rules, false)?;
     files::hold(&job.places.own(id), &job.places.rules, false)?;
@@ -177,9 +185,9 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
         out.kept |= has && keep;
         rest.push((f, held));
     }
-    for p in &programs {
-        empty(p, &|_| true, &mut out.notes, job);
-        out.notes.extend(unknown(p));
+    for p in programs {
+        empty(&p, &|_| true, &mut out.notes, job);
+        out.notes.extend(unknown(&p));
     }
     if !keep {
         for (_, held) in &rest {
@@ -196,8 +204,9 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     for (p, why) in left {
         out.notes.push(if why == files::Why::NotAFile { Note::Unknown(p) } else { Note::InUse(p) });
     }
-    out.partial = out.notes.iter().any(|n| matches!(n, Note::InUse(_) | Note::Stays(_)));
-    out.restart = out.notes.iter().any(|n| matches!(n, Note::AtRestart(_)));
+    // What an earlier setup left behind does not count.
+    out.partial = out.notes[earlier..].iter().any(|n| matches!(n, Note::InUse(_) | Note::Stays(_)));
+    out.restart = out.notes[earlier..].iter().any(|n| matches!(n, Note::AtRestart(_)));
 
     // Now nothing can start the app from its place, and the lock may go.
     if !out.partial {
@@ -237,14 +246,25 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     let own = job.places.own(id);
     let _ = job.step("delete the setup");
     discard(job, &own.join(OWN_EXE), &mut out.notes);
-    for name in [OWN_PACKAGE, OWN_MANIFEST] {
+    for name in [OWN_PACKAGE, "installed.json.new", OWN_MANIFEST] {
         let _ = job.step("delete a file of the setup");
         if files::delete(&own.join(name)).is_err() {
             out.notes.push(Note::Stays(own.join(name)));
         }
     }
-    files::delete_empty(&own);
+    if !files::delete_empty(&own) {
+        for e in std::fs::read_dir(&own).into_iter().flatten().flatten() {
+            if !install::OWN.iter().any(|n| e.file_name() == *n) {
+                out.notes.push(Note::Unknown(e.path()));
+            }
+        }
+    }
     Ok(out)
+}
+
+/// Is the folder around this one held? The outermost ones lie in Windows' own folders.
+fn below_held(f: &Folder, held: &[(&Folder, Held)]) -> bool {
+    f.folder.rsplit_once('/').is_none_or(|(parent, _)| held.iter().any(|(o, _)| o.folder == parent))
 }
 
 /// What is not ours and still there. A folder of ours in it speaks for itself.

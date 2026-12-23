@@ -51,6 +51,8 @@ pub(crate) fn hold(path: &Path, rules: &Rules, delete: bool) -> Result<Option<Fi
     let f = match open(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE) {
         Ok(f) => f,
         Err(e) if missing(&e) => return Ok(None),
+        // Whoever keeps even administrators out was not us.
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Err(Stop::Untrusted(path.into())),
         Err(e) => return Err(on(path, "open")(e)),
     };
     match secure::folder(&f, rules).map_err(on(path, "look at"))? {

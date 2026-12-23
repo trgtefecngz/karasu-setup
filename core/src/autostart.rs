@@ -88,7 +88,10 @@ pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<N
         false
     };
     // Not knowing is not the same as "there is none".
-    let Ok(found) = job.system.task(&a.task) else { return give_up(Note::StartsOld) };
+    let Ok(found) = job.system.task(&a.task) else {
+        // The journal stays while a task is still to be made.
+        return give_up(if before.is_some() { Note::StartLost } else { Note::StartsOld });
+    };
     let sid = if starts(&found, &old) {
         let Some(sid) = found.as_deref().and_then(user).map(String::from) else {
             return give_up(Note::StartsOld);
@@ -104,9 +107,14 @@ pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<N
         sid
     } else {
         // Cut off in the middle the last time.
-        match before.filter(|_| found.is_none()) {
+        match before.clone().filter(|_| found.is_none()) {
             Some(sid) => sid,
-            None => return true,
+            None => {
+                if before.is_some() {
+                    remember(None);
+                }
+                return true;
+            }
         }
     };
     let make = |exe: &Path| {

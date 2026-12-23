@@ -66,10 +66,11 @@ fn package(version: &str) -> Vec<u8> {
 
 type Tree = BTreeMap<PathBuf, Option<Vec<u8>>>;
 
+/// The folder last: it can only be deleted when the registry file in it is closed.
 struct Rig {
-    dir: tempfile::TempDir,
-    places: Places,
     system: Pretend,
+    places: Places,
+    dir: tempfile::TempDir,
 }
 
 /// The real rules, with the user of the test in the place of the administrator.
@@ -814,7 +815,7 @@ fn a_journal_nobody_can_read_is_put_aside() {
         // The old version is still in there.
         assert!(tree(aside).keys().any(|p| p.ends_with("karasu-test.exe")));
         if removing {
-            assert!(r.system.entry("Karasu.karasu-test").unwrap().is_none() || out.partial);
+            assert!(!out.partial && r.system.entry("Karasu.karasu-test").unwrap().is_none());
         } else {
             assert_eq!(r.state(), Some(State { version: "1.1.0".into(), whole: true }));
         }
@@ -873,4 +874,161 @@ fn the_installed_setup_writes_its_lost_list_anew() {
     let bytes = package("1.0.0");
     karasu_setup_core::install::repair(&r.job(&go), &Source { package: &bytes, setup: None }).unwrap();
     r.is_whole("1.0.0");
+}
+
+fn icacls(path: &Path, args: &[&str]) {
+    let done = Command::new("icacls").arg(path).args(args).output().unwrap();
+    assert!(done.status.success());
+}
+
+#[test]
+fn a_folder_that_keeps_us_out_does_not_keep_the_app_here() {
+    let r = rig();
+    let data = r.places.program_data.join("KarasuTest");
+    fs::create_dir(&data).unwrap();
+    let Also::User(me) = r.places.rules.also else { panic!() };
+    icacls(&data, &["/deny", &format!("*{me}:(OI)(CI)(RD,RC)")]);
+    let all = (|| {
+        let a = r.install("1.0.0")?;
+        let b = r.install("1.1.0")?;
+        r.remove(false).map(|c| (a, b, c))
+    })();
+    icacls(&data, &["/remove:d", &format!("*{me}")]);
+    let (a, b, c) = all.unwrap();
+    assert_eq!((a, b), (Outcome::default(), Outcome::default()));
+    assert_eq!(c, Outcome { notes: vec![Note::Foreign(data)], ..Outcome::default() });
+    assert!(!r.places.program_files.join("Karasu").exists());
+}
+
+#[test]
+fn strange_things_among_our_files_never_block_the_next_setup() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    // In the folder of the setup, a folder with the name of a file, and what a cut leaves behind.
+    r.write(r.setup("karasu-test/mine.txt"), "mine");
+    r.write(r.setup("karasu-test/installed.json.new"), "half");
+    fs::remove_file(r.app("old/gone.txt")).unwrap();
+    r.write(r.app("old/gone.txt/mine.txt"), "mine");
+    let out = r.install("1.1.0").unwrap();
+    let mut notes = out.notes.clone();
+    notes.sort_by_key(|n| format!("{n:?}"));
+    let mut want = [Note::Unknown(r.setup("karasu-test/mine.txt")), Note::Unknown(r.app("old/gone.txt/mine.txt"))];
+    want.sort_by_key(|n| format!("{n:?}"));
+    assert_eq!(notes, want);
+    assert!(!r.setup("state").exists());
+    for f in [r.setup("karasu-test/mine.txt"), r.app("old/gone.txt/mine.txt")] {
+        assert_eq!(fs::read_to_string(f).unwrap(), "mine");
+    }
+    r.install("1.1.0").unwrap();
+    let out = r.remove(false).unwrap();
+    assert!(!out.partial && out.notes.contains(&Note::Unknown(r.setup("karasu-test/mine.txt"))), "{out:?}");
+    assert!(r.setup("karasu-test/mine.txt").exists() && r.app("old/gone.txt/mine.txt").exists());
+    assert_eq!(r.remove(false).unwrap_err(), Stop::NotInstalled);
+}
+
+#[test]
+fn a_file_put_into_the_new_version_before_it_is_taken_back_is_kept() {
+    for first in [false, true] {
+        let r = rig();
+        if !first {
+            r.install("1.0.0").unwrap();
+        }
+        cut_at(&r, "1.1.0", "write the shortcut");
+        r.write(r.app("mine.txt"), "mine");
+        r.install("1.1.0").unwrap();
+        assert_eq!(fs::read_to_string(r.app("mine.txt")).unwrap(), "mine");
+        r.is_whole("1.1.0");
+    }
+}
+
+#[test]
+fn a_missing_folder_is_no_way_into_another_one() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let outside = r.dir.path().join("outside");
+    let theirs = r.write(outside.join("bin/driver.sys"), "keep");
+    let data = r.places.program_data.join("KarasuTest");
+    assert!(!data.exists());
+    // Whenever the link comes, nothing behind it is touched.
+    at_every_link(&r, &outside, &data, &theirs);
+}
+
+/// Remove again and again, with a link that appears before one step after the other.
+fn at_every_link(r: &Rig, outside: &Path, data: &Path, theirs: &Path) {
+    for n in 0.. {
+        let count = Cell::new(0);
+        let late = |_: &str| {
+            if count.replace(count.get() + 1) == n {
+                junction(data, outside);
+            }
+            Ok(())
+        };
+        remove(&r.job(&late), ID, None, false).unwrap();
+        assert_eq!(fs::read_to_string(theirs).unwrap(), "keep", "{n}");
+        if count.get() <= n {
+            assert!(n > 2);
+            break;
+        }
+        fs::remove_dir(data).unwrap();
+        r.install("1.0.0").unwrap();
+    }
+}
+
+/// The task cannot be asked for as long as `deaf` says so.
+struct Deaf<'a>(&'a Pretend, Cell<bool>);
+
+impl System for Deaf<'_> {
+    fn entry(&self, key: &str) -> std::io::Result<Option<karasu_setup_core::system::Values>> { self.0.entry(key) }
+    fn set_entry(&self, key: &str, v: &karasu_setup_core::system::Values) -> std::io::Result<()> { self.0.set_entry(key, v) }
+    fn delete_entry(&self, key: &str) -> std::io::Result<()> { self.0.delete_entry(key) }
+    fn task(&self, name: &str) -> std::io::Result<Option<String>> {
+        if self.1.get() { Err(std::io::Error::other("deaf")) } else { self.0.task(name) }
+    }
+    fn delete_task(&self, name: &str) -> std::io::Result<()> { self.0.delete_task(name) }
+    fn create_task(&self, name: &str, xml: &str, s: &Path) -> std::io::Result<()> { self.0.create_task(name, xml, s) }
+    fn delete_at_restart(&self, p: &Path) -> std::io::Result<()> { self.0.delete_at_restart(p) }
+}
+
+#[test]
+fn a_task_still_to_be_made_is_not_forgotten() {
+    for removing in [false, true] {
+        let r = rig();
+        let old = r.write(r.places.program_files.join("KarasuTest").join("karasu-test.exe"), "26.12.2");
+        r.system.create_task("Karasu Test", &task_xml(&definition("1.0.0"), &old, SID), Path::new("")).unwrap();
+        cut_at(&r, "1.0.0", "make the new task");
+        assert_eq!(r.system.task("Karasu Test").unwrap(), None);
+        let deaf = Deaf(&r.system, Cell::new(true));
+        let bytes = package("1.1.0");
+        let source = Source { package: &bytes, setup: Some(b"setup 1.1.0") };
+        let job = Job { places: &r.places, system: &deaf, before: &go };
+        // Twice without an answer, the second time also failing in between.
+        let out = install(&job, &source).unwrap();
+        assert!(out.notes.contains(&Note::StartLost) && old.exists(), "{out:?}");
+        let fail = |n: &str| if n == "commit" { Err(std::io::Error::other("x")) } else { Ok(()) };
+        assert!(install(&Job { places: &r.places, system: &deaf, before: &fail }, &source).is_err());
+        deaf.1.set(false);
+        if removing {
+            remove(&job, ID, None, false).unwrap();
+            r.nothing_left();
+            continue;
+        }
+        install(&job, &source).unwrap();
+        r.is_whole("1.1.0");
+        let xml = r.system.task("Karasu Test").unwrap().unwrap();
+        assert!(xml.contains(SID) && xml.contains(&r.app("karasu-test.exe").display().to_string()));
+        assert!(!old.exists());
+    }
+}
+
+#[test]
+fn a_held_journal_is_halfway_too() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    cut_at(&r, "1.1.0", "move the new app in");
+    let held = File::options().read(true).share_mode(0).open(r.setup("state/karasu-test/journal.json")).unwrap();
+    assert!(matches!(r.install("1.1.0"), Err(Stop::Unfinished { .. })));
+    assert!(matches!(r.remove(false), Err(Stop::Unfinished { .. })));
+    drop(held);
+    r.install("1.1.0").unwrap();
+    r.is_whole("1.1.0");
 }

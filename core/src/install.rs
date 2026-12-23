@@ -21,7 +21,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 pub const OWN_EXE: &str = "setup.exe";
 pub const OWN_PACKAGE: &str = "package.bin";
 pub const OWN_MANIFEST: &str = "installed.json";
-const OWN: [&str; 3] = [OWN_EXE, OWN_PACKAGE, OWN_MANIFEST];
+/// The last one is there only for a moment, or after a cut.
+pub(crate) const OWN: [&str; 4] = [OWN_EXE, OWN_PACKAGE, OWN_MANIFEST, "installed.json.new"];
 
 /// What the running setup brings.
 pub struct Source<'a> {
@@ -140,10 +141,12 @@ pub(crate) fn lock_app(job: &Job, m: &Manifest) -> Result<Option<File>> {
     let mut at = job.places.program_data.clone();
     let mut parts: Vec<&str> = lock.split('/').collect();
     let name = parts.pop().unwrap_or_default();
+    let mut held = Vec::new();
     for part in parts {
         at.push(part);
-        if files::hold(&at, &job.places.rules, false)?.is_none() {
-            return Ok(None);
+        match files::hold(&at, &job.places.rules, false)? {
+            Some(f) => held.push(f),
+            None => return Ok(None),
         }
     }
     let path = at.join(name);
@@ -261,7 +264,7 @@ fn begin(job: &Job, source: &Source, same: bool) -> Result<Outcome> {
 fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Result<Outcome> {
     let new = &package.manifest;
     let d = &new.definition;
-    let notes = recover(job, &d.id)?;
+    let Recovered { notes, start } = recover(job, &d.id)?;
     let old = installed(job, &d.id)?;
     let order = old.as_ref().map(|o| version::compare(&o.definition.version, &d.version));
     if let (Some(o), Some(Some(Ordering::Greater))) = (&old, order) {
@@ -303,7 +306,7 @@ fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Resu
             Err(e) if files::missing(&e) => None,
             Err(e) => return Err(on(&link, "read")(e)),
         },
-        start: None,
+        start,
     };
     let work = job.places.work(&d.id);
     let _work = files::make(&work, job.places.rules.private, &job.places.rules)?;
@@ -442,24 +445,32 @@ pub(crate) fn take_shortcut(link: &Path) -> std::result::Result<(), files::Why> 
     Ok(())
 }
 
-/// Finish or take back what an earlier setup left behind. Only when nothing of it is left may a
+#[derive(Default)]
+pub(crate) struct Recovered {
+    pub notes: Vec<Note>,
+    /// The user whose task is still to be made again. The journal is still there because of it,
+    /// and the next one has to take it over.
+    pub start: Option<String>,
+}
+
+/// Finish or take back what an earlier setup left behind. Only when no file of it is left may a
 /// new journal be written.
-pub(crate) fn recover(job: &Job, id: &str) -> Result<Vec<Note>> {
+pub(crate) fn recover(job: &Job, id: &str) -> Result<Recovered> {
     let work = job.places.work(id);
-    let Some(held) = files::hold(&work, &job.places.rules, false)? else { return Ok(vec![]) };
-    let mut j = match Journal::load(&work)? {
+    let Some(held) = files::hold(&work, &job.places.rules, false)? else { return Ok(Recovered::default()) };
+    let mut j = match Journal::load(&work).map_err(halfway)? {
         Found::Journal(j) if j.new.definition.id == id => *j,
         // Cut off before there was anything to write down, or after everything was done.
         Found::Nothing => {
             close(&work);
-            return Ok(vec![]);
+            return Ok(Recovered::default());
         }
         // Nobody can say what was going on. Whatever is in there is kept, and we start afresh.
         _ => {
             drop(held);
             let aside = job.places.state().join(format!("unreadable-{}", files::random_digits()));
             files::rename(&work, &aside, job.places.patience).map_err(on(&work, "move")).map_err(halfway)?;
-            return Ok(vec![Note::Stays(aside)]);
+            return Ok(Recovered { notes: vec![Note::Stays(aside)], start: None });
         }
     };
     let notes = if j.phase == Phase::Committed {
@@ -467,10 +478,10 @@ pub(crate) fn recover(job: &Job, id: &str) -> Result<Vec<Note>> {
     } else {
         // It may have been started again after the power cut.
         let _lock = lock_or_foreign(job, j.old.as_ref().unwrap_or(&j.new)).map_err(halfway)?;
-        back(job, &mut j, &work)?;
-        vec![]
+        back(job, &mut j, &work)?
     };
-    if files::there(&work.join(NAME)) {
+    let left = ["app-new", "app-old", "own-new", "own-old"].iter().any(|k| files::there(&j.folder(&work, k)));
+    if left {
         let held = notes.iter().find_map(|n| match n {
             Note::InUse(p) | Note::Stays(p) => Some(p.clone()),
             _ => None,
@@ -478,7 +489,7 @@ pub(crate) fn recover(job: &Job, id: &str) -> Result<Vec<Note>> {
         let held = held.unwrap_or_else(|| work.clone());
         return Err(failed("clear away the version before", format!("{} is still in use", held.display())));
     }
-    Ok(notes)
+    Ok(Recovered { notes, start: j.start })
 }
 
 /// Between the old and the new version nothing is "as it was before".
@@ -493,19 +504,22 @@ fn halfway(s: Stop) -> Stop {
 }
 
 /// Back to the old version. Goes by what is there, so it can be cut off and repeated.
-fn back(job: &Job, j: &mut Journal, work: &Path) -> Result<()> {
+fn back(job: &Job, j: &mut Journal, work: &Path) -> Result<Vec<Note>> {
     if j.phase == Phase::Swapping {
         undo(job, j, work).map_err(halfway)?;
         // From here on only new files are left to delete.
         j.phase = Phase::Staging;
         j.save(work).map_err(halfway)?;
     }
-    let mut left = files::delete_listed(&j.folder(work, "app-new"), paths(&j.new));
-    left.extend(files::delete_listed(&j.folder(work, "own-new"), OWN.into_iter()));
-    if left.is_empty() {
+    let d = &j.new.definition;
+    let mut notes = Vec::new();
+    let (app, own) = (j.folder(work, "app-new"), j.folder(work, "own-new"));
+    clear(job, &app, paths(&j.new), &job.places.app(d), &mut notes);
+    clear(job, &own, OWN.into_iter(), &job.places.own(&d.id), &mut notes);
+    if !files::there(&app) && !files::there(&own) && j.start.is_none() {
         close(work);
     }
-    Ok(())
+    Ok(notes)
 }
 
 fn undo(job: &Job, j: &Journal, work: &Path) -> Result<()> {
@@ -542,7 +556,7 @@ fn undo(job: &Job, j: &Journal, work: &Path) -> Result<()> {
     .map_err(|e| failed("restore Windows' list of apps", e))
 }
 
-fn close(work: &Path) {
+pub(crate) fn close(work: &Path) {
     // The journal last: as long as it is there, the rest is looked after.
     for name in ["shortcut.lnk", crate::system::TASK_FILE, "journal.json.new", NAME] {
         if files::delete(&work.join(name)).is_err() {
@@ -563,30 +577,33 @@ fn forward(job: &Job, j: &mut Journal, work: &Path) -> Outcome {
     }
     let app = job.places.app(&d);
     let aside = j.folder(work, "app-old");
-    if files::there(&aside) {
-        let known = j.old.as_ref().unwrap_or(&j.new);
-        let left = match job.step("delete the old app") {
-            Ok(()) => files::delete_listed(&aside, paths(known)),
-            Err(_) => vec![(aside.clone(), files::Why::Failed)],
-        };
-        give_back(job, &aside, &app, &|p| left.iter().any(|(l, _)| p.starts_with(l)), &mut out.notes);
-        out.notes.extend(left.into_iter().map(|(p, _)| Note::InUse(p)));
-        files::delete_empty(&aside);
+    if files::there(&aside) && job.step("delete the old app").is_ok() {
+        clear(job, &aside, paths(j.old.as_ref().unwrap_or(&j.new)), &app, &mut out.notes);
     }
     let own = j.folder(work, "own-old");
-    if files::there(&own) {
-        if job.step("delete the old setup").is_ok() {
-            discard(job, &own.join(OWN_EXE), &mut out.notes);
-        }
-        for (p, _) in files::delete_listed(&own, OWN.into_iter()) {
-            out.notes.push(Note::InUse(p));
-        }
+    if files::there(&own) && job.step("delete the old setup").is_ok() {
+        discard(job, &own.join(OWN_EXE), &mut out.notes);
+        clear(job, &own, OWN.into_iter(), &job.places.own(&d.id), &mut out.notes);
     }
     let _ = job.step("close the journal");
-    if !files::there(&aside) && !files::there(&own) {
+    if !files::there(&aside) && !files::there(&own) && j.start.is_none() {
         close(work);
     }
     out
+}
+
+/// Empty a folder of the work: our files are deleted, and what is not ours goes back to `home`.
+/// Afterwards it is there only if one of our files is held by somebody.
+fn clear<'a>(job: &Job, folder: &Path, ours: impl Iterator<Item = &'a str>, home: &Path, notes: &mut Vec<Note>) {
+    if !files::there(folder) {
+        return;
+    }
+    let mut left = files::delete_listed(folder, ours);
+    // Something else that has the name of one of our files.
+    left.retain(|(_, why)| *why != files::Why::NotAFile);
+    give_back(job, folder, home, &|p| left.iter().any(|(l, _)| l == p), notes);
+    notes.extend(left.into_iter().map(|(p, _)| Note::InUse(p)));
+    files::delete_empty(folder);
 }
 
 /// What is not ours goes back to where it was, one by one, into the new version's folder.
