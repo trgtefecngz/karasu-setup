@@ -2152,6 +2152,7 @@ name = "karasu-pack"
 version = "0.1.0"
 dependencies = [
  "karasu-setup-core",
+ "miniz_oxide 0.9.1",
  "toml",
  "windows-sys 0.61.2",
 ]
@@ -2170,6 +2171,7 @@ version = "0.1.0"
 dependencies = [
  "embed-resource",
  "karasu-setup-core",
+ "miniz_oxide 0.9.1",
  "serde_json",
  "slint",
  "slint-build",

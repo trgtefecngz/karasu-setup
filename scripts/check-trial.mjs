@@ -50,6 +50,14 @@ pub extern "system" fn DllMain(m: isize, why: u32, _: usize) -> i32 {
   const target = path.join(plant, 'setup.exe');
   fs.copyFileSync(exe('1.0.0'), target);
   for (const n of names) fs.copyFileSync(path.join(plant, 'plant.dll'), path.join(plant, n.includes('.drv') ? n : `${n}.dll`));
+  // The sample app has no such protection: it shows that the planted files would be loaded.
+  const bare = path.join(tmp, 'bare');
+  fs.cpSync(plant, bare, { recursive: true });
+  fs.copyFileSync(path.join(root, 'target', 'release', 'karasu-sample.exe'), path.join(bare, 'sample.exe'));
+  spawnSync(path.join(bare, 'sample.exe'), [], { timeout: 3000 });
+  const taken = fs.readdirSync(bare).filter(f => f.endsWith('.loaded'));
+  assert.ok(taken.length > 0, 'the planted files do not work');
+  console.log('loaded without protection:', taken.length);
   assert.equal(run(target, ['--install', '--silent']).code, 0);
   assert.equal(run(target, ['--shots', path.join(plant, 'shots')]).code, 0);
   assert.deepEqual(fs.readdirSync(plant).filter(f => f.endsWith('.loaded')), []);

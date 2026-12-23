@@ -86,7 +86,6 @@ export component TextButton inherits Press {
     background: look == Look.primary ? (self.hovered ? Kf.brand-bg-hover : Kf.brand-bg)
         : look == Look.danger ? (self.hovered ? Kf.danger-btn-hover : Kf.danger-btn)
         : self.hovered ? Kf.card-hover : Kf.card;
-    animate background { duration: 140ms; }
     ink := Text {
         text: root.text;
         font-size: 13px;

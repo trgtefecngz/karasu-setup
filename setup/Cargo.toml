@@ -11,6 +11,7 @@ trial = []
 
 [dependencies]
 karasu-setup-core = { path = "../core" }
+miniz_oxide = { version = "0.9", features = ["with-alloc"] }
 serde_json = "1"
 # As in Karasu DPI. Software renderer only.
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }

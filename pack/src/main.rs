@@ -127,7 +127,7 @@ fn run() -> Result<PathBuf> {
     let name = format!("{}-{}-{}.exe", d.id, d.version, if trial { "trial-setup" } else { "setup" });
     let exe = out.join(&name);
     std::fs::write(&exe, &setup).map_err(on(&exe))?;
-    put_inside(&exe, &[("PACKAGE", &package), ("SETUP", &setup)])?;
+    put_inside(&exe, &[("PACKAGE", &package), ("SETUP", &miniz_oxide::deflate::compress_to_vec(&setup, 9))])?;
     let hash = sha256(&std::fs::read(&exe).map_err(on(&exe))?);
     let sum = out.join(format!("{name}.sha256"));
     std::fs::write(&sum, format!("{hash}  {name}\n")).map_err(on(&sum))?;

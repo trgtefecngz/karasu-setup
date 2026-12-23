@@ -54,11 +54,11 @@ pub fn code(done: Result<&Outcome, &Stop>) -> Code {
 }
 
 /// One line of JSON for whoever started this silently.
-pub fn tell(done: Result<&Outcome, &Stop>) -> Code {
+pub fn tell(done: Result<&Outcome, &Stop>, app: &str) -> Code {
     use std::io::Write;
     let code = code(done);
     let notes: Vec<String> = done.map_or_else(
-        |s| vec![crate::words::stop(s, "The app").1],
+        |s| vec![crate::words::stop(s, app).1],
         |o| o.notes.iter().map(crate::words::note).collect(),
     );
     let line = serde_json::json!({ "format": 1, "code": code as i32, "notes": notes });
@@ -132,7 +132,7 @@ impl Setup {
     }
 
     pub fn run(&self, task: Task) -> Result<Outcome, Stop> {
-        let source = install::Source { package: &self.source.package, setup: self.source.setup };
+        let source = install::Source { package: &self.source.package, setup: self.source.setup.as_deref() };
         match task {
             Task::Install => install(&self.job(), &source),
             Task::Repair => match self.offer()? {

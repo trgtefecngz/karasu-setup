@@ -87,13 +87,13 @@ fn main() {
         std::process::exit(Code::Arguments as i32);
     };
     let code = match Setup::open() {
-        Err(stop) if args.silent => run::tell(Err(&stop)),
+        Err(stop) if args.silent => run::tell(Err(&stop), "the app"),
         Err(stop) => ui::broken(&stop),
         #[cfg(feature = "trial")]
         Ok(_) if args.shots.is_some() => ui::shots(&args.shots.unwrap_or_default()),
         Ok(setup) if args.silent => {
             let done = setup.run(args.task.unwrap_or(Task::Install));
-            run::tell(done.as_ref())
+            run::tell(done.as_ref(), &setup.manifest.definition.name)
         }
         Ok(setup) => ui::show(setup, args.task),
     };

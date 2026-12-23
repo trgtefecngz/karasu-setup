@@ -12,7 +12,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 pub struct Source {
     pub package: Cow<'static, [u8]>,
     /// The setup without a package; there when this one was downloaded.
-    pub setup: Option<&'static [u8]>,
+    pub setup: Option<Vec<u8>>,
 }
 
 /// Raw data in the exe, put there by `pack`.
@@ -35,6 +35,9 @@ fn inside(name: &str) -> Option<&'static [u8]> {
 
 pub fn find(places: &Places) -> Result<Source, Stop> {
     if let (Some(package), Some(setup)) = (inside("PACKAGE"), inside("SETUP")) {
+        // Packed only to keep the download small. Nobody can change it here.
+        let setup = miniz_oxide::inflate::decompress_to_vec_with_limit(setup, 1 << 28)
+            .map_err(|_| Stop::Damaged("the setup in it".into()))?;
         return Ok(Source { package: Cow::Borrowed(package), setup: Some(setup) });
     }
     let damaged = |s: &str| Stop::Damaged(s.to_string());
