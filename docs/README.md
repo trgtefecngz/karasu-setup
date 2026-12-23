@@ -15,13 +15,13 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 1. Klasör yolları Windows'un bulunduğu sürücüden kurulur (`Program Files`, `ProgramData`); komut satırı, ortam değişkeni ve kayıt defterinden alınmaz. `SHGetKnownFolderPath` kullanılmaz, çünkü ortam değişkenlerine bakıyor. Açılışta ortam boşaltılıp Windows'un ihtiyaç duyduğu birkaç değişken yeniden yazılır.
 2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; `Program Files` ve Başlat menüsündeki yerimizde bağlantı veya başkasının yazabildiği klasör varsa başlamadan durulur. `ProgramData` klasörünü herkes önceden açabildiği için oradaki güvenilmeyen klasöre dokunulmaz, adı söylenir, kaldırmanın geri kalanı yapılır (yoksa uygulama hiç kaldırılamazdı).
 3. Yeni sürüm diskte tam ve denetlenmiş olmadan eskisine dokunulmaz. İşlem kaydı `Committed` olana kadar her yol eski sürüme, ondan sonra yeni sürüme çıkar.
-4. Uygulama zorla kapatılmaz. WinDivert hizmetine ve sürücüsüne dokunulmaz.
+4. Uygulama zorla kapatılmaz. WinDivert hizmetine ve sürücüsüne dokunulmaz. "Uygulama açık" (kod 11) belirtileri kurma, güncelleme, onarma, kaldırma ve bekleme ekranı için aynıdır: uygulamanın kilidi, kurulu EXE/DLL'leri, `[[old-program]]` klasöründe çalışan program ve `old-mutex` adlarından biri (`OpenMutexW`, yalnız `SYNCHRONIZE`; izin verilmezse de açık sayılır).
 5. Kullanımdaki dosyanın asıl adı yeniden başlatmada silmeye verilmez; yalnız benzersiz yeni ad verilir.
 6. Betik, `cmd` ve geçici klasör yok.
 7. Çıkış kodlarının anlamı değişmez.
-8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz. `open-when-done` bu yüzden ikisine de yazılmaz (`Manifest::stored`); yalnız paketten okunur.
+8. `installed.json` veya işlem kaydına alan eklenirse `format` artırılır; eski yükleyici yeni biçime dokunmaz. `open-when-done` ve `old-mutex` bu yüzden ikisine de yazılmaz (`Manifest::stored`); yalnız paketten okunur.
 9. Eski işlem kaydı kapanmadan yenisi yazılmaz.
-10. Uygulama yalnız şöyle başlatılır (`core/src/open.rs`): tanım `open-when-done` diyorsa, sonuç tam başarılıysa (kaldırmada, yarım veya başarısız sonuçta ve `--silent` ile asla) ve kullanıcı düğmeye basarsa; yalnız `Program Files` altındaki kurulu EXE; klasörler güvenilir; EXE'nin özeti kurulu listeyle aynı ve dosya, süreç oluşana kadar yazma ve silme paylaşımı olmadan açık tutulur; uygulama adı olarak tam yol (kabuk ve arama yolu yok), argüman yok, normal bir yönetici başlatmasının ortamı (`CreateEnvironmentBlock`, yükleyicinin süreç belirteciyle; yükleyicinin kendi değişkenleri aktarılmaz, ortam kurulamazsa başlatılmaz), çalışma klasörü `System32`, devredilen tutamaç yok. Yükleyicinin uygulama kilidini tutuşu o anda bitmiştir. Başlamazsa tek cümle söylenir, kurulum olduğu gibi kalır.
+10. Uygulama yalnız şöyle başlatılır (`core/src/open.rs`): tanım `open-when-done` diyorsa, sonuç tam başarılıysa (kaldırmada, yarım veya başarısız sonuçta ve `--silent` ile asla; eski sürümün hâlâ çalışabileceğini veya başlayabileceğini söyleyen notla da değil: kullanımda dosya, güvenilmeyen klasör, "Start with Windows" eskide kaldı veya kapandı — `Outcome::whole`) ve kullanıcı düğmeye basarsa; yalnız `Program Files` altındaki kurulu EXE; klasörler güvenilir; EXE'nin özeti kurulu listeyle aynı ve dosya, süreç oluşana kadar yazma ve silme paylaşımı olmadan açık tutulur; uygulama adı olarak tam yol (kabuk ve arama yolu yok), argüman yok, normal bir yönetici başlatmasının ortamı (`CreateEnvironmentBlock`, yükleyicinin süreç belirteciyle; yükleyicinin kendi değişkenleri aktarılmaz, ortam kurulamazsa başlatılmaz), çalışma klasörü `System32`, devredilen tutamaç yok. Yükleyicinin uygulama kilidini tutuşu o anda bitmiştir. Başlamazsa tek cümle söylenir, kurulum olduğu gibi kalır.
 
 ## Klasörler
 | Yer | Ne |
@@ -49,7 +49,7 @@ cargo run --release -p karasu-pack -- --definition app.toml --files klasör --ic
 ```
 
 ## Pencere
-- Uygulama açıksa ekran, saatin yanındaki simgeye (gizliyse `^` arkasında) sağ tıklayıp Quit seçmeyi söyler. Uygulama kapanınca yükleyici kendisi devam eder (400 ms'de bir bakar); kurma, güncelleme, onarma ve kaldırmada aynı. Bekleme, işin durduğu belirtilerin aynısına bakar: kurulu sürümün kilidi ve EXE/DLL'leri, kaldırmada eski sürüm klasörü de. Uygulama zorla kapatılmaz. Metin tepsi uygulaması için yazıldı.
+- Uygulama açıksa ekran, saatin yanındaki simgeye (gizliyse `^` arkasında) sağ tıklayıp Quit seçmeyi söyler. Uygulama kapanınca yükleyici kendisi devam eder (400 ms'de bir bakar); kurma, güncelleme, onarma ve kaldırmada aynı. Bekleme, işin durduğu belirtilerin aynısına bakar (kural 4). Uygulama zorla kapatılmaz. Metin tepsi uygulaması için yazıldı.
 - Bitiş ekranındaki "Open <ad>" uygulamayı açar ve yükleyiciyi kapatır.
 
 ## Sessiz çalıştırma
@@ -83,6 +83,7 @@ Yalnız yükleyicinin kendi dosyası yeniden başlatma bekliyorsa kod 0'dır, do
 | `publisher`, `version`, `exe`, `website` | `version`: `26.12.3` veya `26.12.3-trial`; `website` isteğe bağlı |
 | `lock` | uygulamanın açıkken `LockFileEx` ile kilitlediği, ProgramData altındaki dosya |
 | `open-when-done` | isteğe bağlı, varsayılan `false`. Bitiş ekranında uygulamayı açan düğme (kural 10). Uygulama yükleyicinin yönetici haklarıyla başlar: **yalnız kendisi zaten yönetici hakkı isteyen uygulamalarda kullanılır.** İlk `[[data]]` satırından önce yazılır |
+| `old-mutex` | isteğe bağlı. Kilit dosyasından önceki sürümlerin açıkken tuttuğu mutex adları, `Global\Karasu…` biçiminde. İlk `[[data]]` satırından önce yazılır |
 | `[[data]]` | ProgramData klasörü: `files`, `settings` (korunabilir), `loaded` (Windows'un tutabileceği sürücü dosyaları). Üst klasör önce yazılır |
 | `[[old-program]]` | eski sürümlerin Program Files klasörü |
 | `[autostart]` | `task`, `arguments`, `old-exe` (eski görevin başlattığı EXE) |
@@ -103,6 +104,8 @@ version = "26.12.3"
 exe = "karasu-dpi.exe"
 lock = "KarasuDPI/instance/tray.lock"
 open-when-done = true
+# Yayımlanmamış 0.x sürümleri; yayımlanan 26.12.1 ve 26.12.2 tray.lock kilitler.
+old-mutex = ['Global\KarasuDPI']
 
 [[data]]
 folder = "KarasuDPI"
@@ -148,6 +151,8 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - Silinmiş bir alt klasörün tutamacı açıkken üst klasör boş sayılmıyor.
 
 ## Sınırlar
+- `old-mutex` adında bir mutex'i her kullanıcı açabilir; kurma ve kaldırma o zaman "uygulama açık" deyip bekler. Hiçbir şey bozulmaz.
+- Kaldırma, veri klasörünün yanındaki `<klasör>.untrusted-*` klasörlerini (uygulamanın kenara çektikleri) yalnız adıyla söyler; açmaz, silmez.
 - İmza yok: Windows "bilinmeyen yayıncı" der, Akıllı Uygulama Denetimi açıksa tümden engelleyebilir. Özet bozulmayı yakalar, sahteciliği yakalamaz.
 - Elektrik tam klasörler yer değiştirirken kesilirse uygulama açılmaz; yükleyici yeniden açılınca eski sürüm döner.
 - Kurulu yükleyici kendini kaldırınca `Karasu\Setup\removed-….exe` yeniden başlatmaya kadar kalır.
