@@ -39,6 +39,7 @@ cargo test                                         çekirdek testleri
 cargo test -p karasu-setup --features trial        komut satırı testi (özelliksiz sürüm yönetici izni ister)
 powershell -File scripts/make-trial.ps1            iki deneme yükleyicisi: paket\deneme
 node scripts/check-trial.mjs                       o ikisini uçtan uca dener (sahte DLL testi dahil)
+node scripts/check-exe.mjs setup.exe [--trial]      bitmiş yükleyicinin iznine ve DLL korumasına çalıştırmadan bakar
 ```
 Gerçek yükleyici:
 ```
@@ -146,6 +147,15 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - `ProgramData` başka yere bağlantıyla taşınmışsa oradaki veriye dokunulmaz.
 - Kesilen bir geçişte görev yeniden kurulduktan hemen sonra kullanıcı "Start with Windows" ayarını kapatırsa, sonraki yükleyici onu bir kez daha açabilir.
 - Her kullanıcı kurulu EXE'yi okuyup açık tutabilir ve işi geciktirebilir; hiçbir şey bozulmaz.
+
+## Denetim (2026-12-23)
+Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız deneme sürümü için geçti, `8800949` ilk gerçek deneme için de geçti. Sonraki tek kod değişikliği küçük: başlamadan duran bir kaldırma, yarım kalmış görevi artık unutmuyor (testi var, ayrıca denetlenmedi).
+
+**İlk gerçek denemenin koşulları:**
+1. EXE son koddan üretilsin; `check-trial.mjs` ve gerçek EXE'de `check-exe.mjs` geçsin.
+2. Bilgisayarda Karasu DPI varsa önce `C:\ProgramData\KarasuDPI` ve zamanlanmış görevi yedeklensin. Başarılı kurulum eski kopyayı siler ve görevi çevirir; geri dönüşü yoktur.
+3. Önce kaldırılabilir bir deneme sürümüyle: kur, onar, güncelle, kaldır, yeniden başlat. Her adımda klasör sahibi ve izinleri, Windows listesi, görev ve kalanlar kontrol edilsin.
+4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
 
 ## Sırada
 1. Kullanıcının örnek uygulamayla denemesi ve geri bildirimi.

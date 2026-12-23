@@ -104,8 +104,6 @@ pub fn remove(job: &Job, id: &str, package: Option<&Package>, keep_settings: boo
 
 fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Result<Outcome> {
     let before = install::recover(job, id)?;
-    // A task that is still to be made again is not wanted any more.
-    install::close(&job.places.work(id));
     let mut out = Outcome { notes: before.notes, ..Outcome::default() };
     let earlier = out.notes.len();
     let list = match installed(job, id)? {
@@ -167,6 +165,8 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
 
     // The task first, so that a removal cut short does not start the app at the next logon.
     job.step("delete the task")?;
+    // One that is still to be made again is not wanted any more.
+    install::close(&job.places.work(id));
     autostart::remove(job, d).map_err(|e| failed("switch off \"Start with Windows\"", e))?;
 
     // Only out of a folder we hold: one that was left alone may lead anywhere.

@@ -1007,6 +1007,12 @@ fn a_task_still_to_be_made_is_not_forgotten() {
         let fail = |n: &str| if n == "commit" { Err(std::io::Error::other("x")) } else { Ok(()) };
         assert!(install(&Job { places: &r.places, system: &deaf, before: &fail }, &source).is_err());
         deaf.1.set(false);
+        // A removal that does not begin forgets nothing either.
+        r.write(r.data("instance/app.lock"), "");
+        let lock = File::open(r.data("instance/app.lock")).unwrap();
+        lock.lock().unwrap();
+        assert_eq!(remove(&job, ID, None, false), Err(Stop::AppOpen));
+        drop(lock);
         if removing {
             remove(&job, ID, None, false).unwrap();
             r.nothing_left();
