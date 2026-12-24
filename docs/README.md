@@ -2,7 +2,7 @@
 
 Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows yükleyicisi. Rust, AGPL-3.0, yalnız 64 bit Windows. İlk kullanacak uygulama Karasu DPI.
 
-**Durum (2026-12-24):** Karasu DPI 26.12.3 buna bağlandı. Kullanıcı gerçek bilgisayarda kurdu, "Open" ile açtı, kaldırdı ve yeniden kurdu; sorun çıkmadı. Denenmeyenler: gerçek bir güncelleme (yeni sürüm numarasıyla), oturum açılışında başlama, yarıda kesilen gerçek kurulum. Yayımlanmadı, uzak depo yok.
+**Durum (2026-12-24):** Karasu DPI 26.12.3 buna bağlandı. Kullanıcı gerçek bilgisayarda kurdu, "Open" ile açtı, kaldırdı ve yeniden kurdu; sorun çıkmadı. "Start with Windows" açıkken 26.12.2'den geçiş de gerçek bilgisayarda denendi: görev yeni yere çevrildi, eski kopya silindi. Denenmeyenler: oturum açılışında başlama, yarıda kesilen gerçek kurulum. Herkese açık depo: github.com/trgtefecngz/karasu-setup; `karasu-dpi-26.12.3` etiketi o sürümün yükleyicisidir.
 
 ## Çerçeve (kullanıcı onayladı, 2026-12-23)
 - Tek indirilen EXE: kurma, güncelleme, onarma, kaldırma. Başlat menüsü ve Windows'un "Yüklü uygulamalar" listesi.
@@ -134,6 +134,5 @@ Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız dene
 **Yayın öncesi denetim (2026-12-24, `84b1711`):** kritik veya yüksek bulgu yok; "Open" düğmesi ve bekleme ekranı da bakıldı. Dört küçük bulgudan ikisi (eski görevin tanınması, kapalı görevin açılması) düzeltildi, ikisi yukarıda sınır ve kural olarak yazıldı. Geçmişteki ad, kullanıcının GitHub profilinde herkese açık olan addır; öyle kalması kullanıcının kararıdır.
 
 ## Sırada
-1. Yayımlama (kullanıcının onayıyla): herkese açık depo. AGPL gereği kaynak, Karasu DPI 26.12.3 ile aynı anda açık olmalı.
-2. Denenmedi: "Start with Windows" açıkken 26.12.2'den gerçek güncelleme.
-3. Sonraki sürümler: uygulamadan güncelleme (indirilen yükleyicinin doğrulanmasıyla), kod imzası, Karasu Hub.
+1. Her yayında yükleyicinin kullanılan hâli etiketlenir (AGPL).
+2. Sonraki sürümler: uygulamadan güncelleme (indirilen yükleyicinin doğrulanmasıyla), kod imzası, Karasu Hub.
