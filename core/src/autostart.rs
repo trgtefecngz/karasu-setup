@@ -14,11 +14,46 @@ fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The user the task runs as, as a SID.
-fn user(xml: &str) -> Option<&str> {
-    let (_, principals) = xml.split_once("<Principals>")?;
-    let (_, rest) = principals.split_once("<UserId>")?;
-    let (sid, _) = rest.split_once("</UserId>")?;
+/// What is in the element `name`. `None` when there is none or more than one.
+fn only<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
+    let start = format!("<{name}");
+    let mut found = xml
+        .match_indices(&start)
+        .filter(|(i, _)| xml[i + start.len()..].starts_with(['>', ' ', '\t', '\r', '\n']));
+    let (at, _) = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    let (_, rest) = xml[at..].split_once('>')?;
+    Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+}
+
+/// The user of a task that does nothing but start `exe`, elevated, and whether it is switched on.
+/// Anybody can make a task with our name; one that is not wholly as the app makes it is not
+/// taken over.
+fn ours<'a>(xml: &'a str, exe: &Path) -> Option<(&'a str, bool)> {
+    // A comment could hide what counts.
+    if xml.contains("<!") {
+        return None;
+    }
+    let actions = only(xml, "Actions")?;
+    let exec = only(actions, "Exec")?;
+    let alone = actions.starts_with("<Exec") && actions.ends_with("</Exec>");
+    if !alone || only(exec, "Command")? != escape(&exe.display().to_string()) {
+        return None;
+    }
+    let principal = only(only(xml, "Principals")?, "Principal")?;
+    // Only an administrator can make such a task.
+    if only(principal, "RunLevel")? != "HighestAvailable" {
+        return None;
+    }
+    let off = only(xml, "Settings").and_then(|s| only(s, "Enabled")) == Some("false");
+    Some((user(principal)?, !off))
+}
+
+/// The user in a `Principal`, as a SID.
+fn user(principal: &str) -> Option<&str> {
+    let sid = only(principal, "UserId")?;
     let good = sid.len() < 190
         && sid.strip_prefix("S-1-").is_some_and(|r| {
             r.split('-').all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
@@ -29,6 +64,10 @@ fn user(xml: &str) -> Option<&str> {
 /// The same task Karasu DPI makes: elevated, at logon, also on battery and without a time limit.
 /// Only administrators may change it.
 pub fn task_xml(d: &Definition, exe: &Path, sid: &str) -> String {
+    task(d, exe, sid, true)
+}
+
+fn task(d: &Definition, exe: &Path, sid: &str, enabled: bool) -> String {
     let arguments = d.autostart.as_ref().map_or("", |a| &a.arguments);
     format!(
         r#"<?xml version="1.0" encoding="UTF-16"?>
@@ -51,6 +90,7 @@ pub fn task_xml(d: &Definition, exe: &Path, sid: &str) -> String {
     </Principal>
   </Principals>
   <Settings>
+    <Enabled>{enabled}</Enabled>
     <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
@@ -92,10 +132,14 @@ pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<N
         // The journal stays while a task is still to be made.
         return give_up(if before.is_some() { Note::StartLost } else { Note::StartsOld });
     };
+    // The journal knows only the user: after a cut in between, the task is switched on.
+    let mut enabled = true;
     let sid = if starts(&found, &old) {
-        let Some(sid) = found.as_deref().and_then(user).map(String::from) else {
+        let Some((sid, on)) = found.as_deref().and_then(|x| ours(x, &old)) else {
             return give_up(Note::StartsOld);
         };
+        let sid = sid.to_string();
+        enabled = on;
         // Deleted and made anew: a change would leave the old rights.
         let gone = remember(Some(sid.clone()))
             && job.step("delete the old task").is_ok()
@@ -120,7 +164,7 @@ pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<N
     let make = |exe: &Path| {
         let made = job
             .system
-            .create_task(&a.task, &task_xml(&d, exe, &sid), work)
+            .create_task(&a.task, &task(&d, exe, &sid, enabled), work)
             .is_ok();
         made && job.system.task(&a.task).is_ok_and(|x| starts(&x, exe))
     };
@@ -159,13 +203,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_task_as_the_app_makes_it_is_ours() {
+        let d = crate::definition::tests::sample();
+        let exe = Path::new(r"C:\A & B\x.exe");
+        let good = task_xml(&d, exe, "S-1-5-21-1-2-3-1001");
+        assert_eq!(ours(&good, exe), Some(("S-1-5-21-1-2-3-1001", true)));
+        let off = task(&d, exe, "S-1-5-21-1-2-3-1001", false);
+        assert_eq!(ours(&off, exe), Some(("S-1-5-21-1-2-3-1001", false)));
+        // The trigger has a switch of its own, and 26.12.2 wrote none for the task.
+        let without = good.replacen("    <Enabled>true</Enabled>\n    <Mult", "    <Mult", 1);
+        assert_ne!(without, good);
+        assert_eq!(ours(&without, exe), Some(("S-1-5-21-1-2-3-1001", true)));
+        assert_eq!(ours(&good, Path::new(r"C:\other.exe")), None);
+        let principal = "<Principal id=\"x\"><UserId>S-1-5-18</UserId></Principal><Principal id=";
+        for (from, to) in [
+            ("<Exec>", "<Exec><Command>evil.exe</Command></Exec><Exec>"),
+            ("</Exec>", "</Exec><ComHandler><ClassId>x</ClassId></ComHandler>"),
+            ("<RunLevel>HighestAvailable", "<RunLevel>LeastPrivilege"),
+            ("<Principal id=", principal),
+            ("<Actions ", "<!-- --><Actions "),
+        ] {
+            let changed = good.replacen(from, to, 1);
+            assert_ne!(changed, good, "{from}");
+            assert_eq!(ours(&changed, exe), None, "{to}");
+        }
+    }
+
+    #[test]
     fn the_user_is_taken_only_as_a_sid() {
         let d = crate::definition::tests::sample();
-        let xml = |sid: &str| task_xml(&d, Path::new(r"C:\A & B\x.exe"), sid);
-        assert_eq!(user(&xml("S-1-5-21-1-2-3-1001")), Some("S-1-5-21-1-2-3-1001"));
+        let exe = Path::new(r"C:\A & B\x.exe");
+        let xml = |sid: &str| task_xml(&d, exe, sid);
         for bad in ["", "PC\\user", "S-1-", "S-1-5-", "S-1-5</UserId><x>", "S-1-5-2a"] {
-            assert_ne!(user(&xml(bad)).unwrap_or(""), bad.to_string() + " ", "{bad}");
-            assert!(user(&xml(bad)).is_none_or(|s| s == "S-1-5"), "{bad}");
+            assert!(ours(&xml(bad), exe).is_none_or(|(s, _)| s == "S-1-5"), "{bad}");
         }
         assert!(xml("S-1-5-18").contains(r"<Command>C:\A &amp; B\x.exe</Command>"));
     }

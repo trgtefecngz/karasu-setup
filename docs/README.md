@@ -13,7 +13,7 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 
 ## Bozulmayacak kurallar
 1. Klasör yolları Windows'un bulunduğu sürücüden kurulur (`Program Files`, `ProgramData`); komut satırı, ortam değişkeni ve kayıt defterinden alınmaz. `SHGetKnownFolderPath` kullanılmaz, çünkü ortam değişkenlerine bakıyor. Açılışta ortam boşaltılıp Windows'un ihtiyaç duyduğu birkaç değişken yeniden yazılır.
-2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; `Program Files` ve Başlat menüsündeki yerimizde bağlantı veya başkasının yazabildiği klasör varsa başlamadan durulur. `ProgramData` klasörünü herkes önceden açabildiği için oradaki güvenilmeyen klasöre dokunulmaz, adı söylenir, kaldırmanın geri kalanı yapılır (yoksa uygulama hiç kaldırılamazdı).
+2. Yalnız tanımda adı geçen dosyalar silinir. Özyinelemeli silme yok. Bağlantı (symlink/junction) izlenmez; `Program Files` içindeki yerimizde bağlantı veya başkasının yazabildiği klasör, Başlat menüsünde bağlantı varsa başlamadan durulur. (Başlat menüsünün izinlerine bakılmaz: Windows onu yalnız yöneticilere yazdırır.) `ProgramData` klasörünü herkes önceden açabildiği için oradaki güvenilmeyen klasöre dokunulmaz, adı söylenir, kaldırmanın geri kalanı yapılır (yoksa uygulama hiç kaldırılamazdı).
 3. Yeni sürüm diskte tam ve denetlenmiş olmadan eskisine dokunulmaz. İşlem kaydı `Committed` olana kadar her yol eski sürüme, ondan sonra yeni sürüme çıkar.
 4. Uygulama zorla kapatılmaz. WinDivert hizmetine ve sürücüsüne dokunulmaz. "Uygulama açık" (kod 11) belirtileri kurma, güncelleme, onarma, kaldırma ve bekleme ekranı için aynıdır: uygulamanın kilidi, kurulu EXE/DLL'leri, `[[old-program]]` klasöründe çalışan program ve `old-mutex` adlarından biri (`OpenMutexW`, yalnız `SYNCHRONIZE`; izin verilmezse de açık sayılır).
 5. Kullanımdaki dosyanın asıl adı yeniden başlatmada silmeye verilmez; yalnız benzersiz yeni ad verilir.
@@ -31,6 +31,7 @@ Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows y
 | `core/tests/flow.rs` | Bütün akışlar; her adımda hata ve her adımda kesilme |
 | `setup/` | Pencere ve sessiz komutlar. `trial` özelliği: yönetici izinsiz, yalnız yanındaki `Trial PC` klasöründe çalışır; yayımlanan sürüme girmez |
 | `pack/` | Tanım + dosyalar → tek EXE ve SHA-256 |
+| `scripts/make-notices.mjs` | `THIRD_PARTY_NOTICES.txt`; bağımlılık değişince çalıştırılır |
 | `sample/` | Zararsız örnek uygulama ve örnek tanım |
 
 Diskte: uygulama `Program Files\Karasu\<Ad>`, kurulu yükleyici `Program Files\Karasu\Setup\<kimlik>` (`setup.exe`, `package.bin`, `installed.json`), iş sırasında `Setup\state` (yalnız yöneticiler okuyabilir).
@@ -91,56 +92,12 @@ Yalnız yükleyicinin kendi dosyası yeniden başlatma bekliyorsa kod 0'dır, do
 Adlarda `#` bir rakam, `{n}` bir veya daha çok rakamdır. Klasörlerin ilk parçası `karasu` ile başlamalı.
 
 ## Karasu DPI nasıl bağlanır
-Karasu DPI'da önce şunlar gerekir:
+Bağlandı (26.12.3). Sağlanan koşullar:
 1. "Start with Windows" kurulu EXE'yi göstersin (`Program Files\Karasu\Karasu DPI\karasu-dpi.exe`), kopya çıkarmasın. Kurulu EXE `Program Files\KarasuDPI` klasörüne hiçbir şey yazmasın.
 2. Tanım dosyası depoya konsun ve "uygulamanın yazdığı her yol tanımda var mı" testi eklensin. Dosya yerleri değişirse tanım da aynı değişiklikte güncellensin.
 
-Bugünkü dosya listesine göre taslak (`remove.rs`, `2868d1e`):
-```toml
-id = "karasu-dpi"
-name = "Karasu DPI"
-publisher = "Karasu"
-version = "26.12.3"
-exe = "karasu-dpi.exe"
-lock = "KarasuDPI/instance/tray.lock"
-open-when-done = true
-# Yayımlanmamış 0.x sürümleri; yayımlanan 26.12.1 ve 26.12.2 tray.lock kilitler.
-old-mutex = ['Global\KarasuDPI']
+Tanım Karasu DPI deposundadır: `packaging/karasu-dpi.toml`; koda karşı `src/definition_test.rs` ile denetlenir.
 
-[[data]]
-folder = "KarasuDPI"
-files = ["cache.toml", "cache.toml.tmp", "config.toml.tmp", "report-code.tmp", "report-code.txt.tmp"]
-settings = ["config.toml", "config.unreadable.toml", "report-code.txt"]
-
-[[data]]
-folder = "KarasuDPI/bin"
-files = ["autostart.xml"]
-loaded = [
-    "WinDivert.dll", "WinDivert.dll.old-{n}", "WinDivert.dll.{n}.tmp",
-    "WinDivert64.sys", "WinDivert64.sys.old-{n}", "WinDivert64.sys.{n}.tmp",
-]
-
-[[data]]
-folder = "KarasuDPI/logs"
-files = ["karasu-dpi.log.####-##-##"]
-
-[[data]]
-folder = "KarasuDPI/reports"
-files = ["karasu-diag-########-######.txt", "karasu-diag-########-######-{n}.txt"]
-
-[[data]]
-folder = "KarasuDPI/instance"
-files = ["tray.lock", "show-{n}"]
-
-[[old-program]]
-folder = "KarasuDPI"
-files = ["karasu-dpi.exe", "karasu-dpi.exe.new"]
-
-[autostart]
-task = "Karasu DPI"
-arguments = "--autostart"
-old-exe = "KarasuDPI/karasu-dpi.exe"
-```
 Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, README'ler, `docs\TROUBLESHOOTING.md`. AGPL gereği kaynak paketi ayrıca yayımlanır; yükleyicinin kaynağı da.
 
 ## Öğrenilenler (denenmiş)
@@ -159,6 +116,8 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - İşlem kaydı okunamayacak kadar bozulursa içindekiler `Karasu\Setup\state\unreadable-…` altında bırakılır ve yeri söylenir.
 - `ProgramData` başka yere bağlantıyla taşınmışsa oradaki veriye dokunulmaz.
 - Kesilen bir geçişte görev yeniden kurulduktan hemen sonra kullanıcı "Start with Windows" ayarını kapatırsa, sonraki yükleyici onu bir kez daha açabilir.
+- Bir program veri klasörümüzü paylaşımsız açık tutarsa kurma ve kaldırma o sürece durur ve klasörü söyler. Bilerek böyle: kilidi görmezden gelmek, açık uygulamanın üstüne kurmaya yol açabilirdi.
+- Eski görev yalnız tam uygulamanın yaptığı gibiyse (tek eylem, tek kullanıcı, yönetici yetkisi) çevrilir; değilse eski sürüm kalır ve söylenir. Görev Zamanlayıcı'da kapatılmış görev kapalı çevrilir; geçiş tam o arada kesilirse açık döner.
 - Her kullanıcı kurulu EXE'yi okuyup açık tutabilir ve işi geciktirebilir; hiçbir şey bozulmaz.
 
 ## Denetim (2026-12-23)
@@ -172,6 +131,9 @@ Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız dene
 3. Önce kaldırılabilir bir deneme sürümüyle: kur, onar, güncelle, kaldır, yeniden başlat. Her adımda klasör sahibi ve izinleri, Windows listesi, görev ve kalanlar kontrol edilsin.
 4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü, "Open" düğmesinin yönetici haklarıyla başlatması. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
 
+**Yayın öncesi denetim (2026-12-24, `84b1711`):** kritik veya yüksek bulgu yok; "Open" düğmesi ve bekleme ekranı da bakıldı. Dört küçük bulgudan ikisi (eski görevin tanınması, kapalı görevin açılması) düzeltildi, ikisi yukarıda sınır ve kural olarak yazıldı. Geçmişteki ad, kullanıcının GitHub profilinde herkese açık olan addır; öyle kalması kullanıcının kararıdır.
+
 ## Sırada
-1. Yayımlama (kullanıcının onayıyla, ayrı oturumda): herkese açık depo. AGPL gereği kaynak, Karasu DPI 26.12.3 ile aynı anda açık olmalı. Önce kişisel bilgi taraması ve kök dizine kısa bir README (İngilizce); bu belge iç nottur.
-2. Sonraki sürümler: uygulamadan güncelleme (indirilen yükleyicinin doğrulanmasıyla), kod imzası, Karasu Hub.
+1. Yayımlama (kullanıcının onayıyla): herkese açık depo. AGPL gereği kaynak, Karasu DPI 26.12.3 ile aynı anda açık olmalı.
+2. Denenmedi: "Start with Windows" açıkken 26.12.2'den gerçek güncelleme.
+3. Sonraki sürümler: uygulamadan güncelleme (indirilen yükleyicinin doğrulanmasıyla), kod imzası, Karasu Hub.

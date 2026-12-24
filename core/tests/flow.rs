@@ -615,6 +615,19 @@ fn the_start_with_windows_of_an_old_version_is_taken_over() {
 }
 
 #[test]
+fn a_task_the_user_switched_off_stays_off() {
+    let r = rig();
+    let old = r.write(r.places.program_files.join("KarasuTest").join("karasu-test.exe"), "26.12.2");
+    let off = "<Settings>\n    <Enabled>false</Enabled>";
+    let xml = task_xml(&definition("1.0.0"), &old, SID).replace("<Settings>\n    <Enabled>true</Enabled>", off);
+    assert!(xml.contains(off));
+    r.system.create_task("Karasu Test", &xml, Path::new("")).unwrap();
+    assert_eq!(r.install("1.0.0").unwrap(), Outcome::default());
+    let xml = r.system.task("Karasu Test").unwrap().unwrap();
+    assert!(xml.contains(off) && xml.contains(&r.app("karasu-test.exe").display().to_string()));
+}
+
+#[test]
 fn a_task_that_cannot_be_read_for_sure_keeps_the_old_version() {
     let r = rig();
     let old = r.write(r.places.program_files.join("KarasuTest").join("karasu-test.exe"), "26.12.2");
