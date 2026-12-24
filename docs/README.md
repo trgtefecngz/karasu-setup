@@ -2,7 +2,7 @@
 
 Karasu uygulamalarını kuran, güncelleyen, onaran ve kaldıran ortak Windows yükleyicisi. Rust, AGPL-3.0, yalnız 64 bit Windows. İlk kullanacak uygulama Karasu DPI.
 
-**Durum:** ilk sürüm, zararsız örnek uygulamayla geçici klasörlerde çalışıyor. Gerçek `Program Files`, gerçek kayıt defteri, yönetici izni, zamanlanmış görev ve yeniden başlatma **henüz denenmedi**; her biri kullanıcının ayrı onayını bekler. Yayımlanmadı, uzak depo yok.
+**Durum (2026-12-24):** Karasu DPI 26.12.3 buna bağlandı. Kullanıcı gerçek bilgisayarda kurdu, "Open" ile açtı, kaldırdı ve yeniden kurdu; sorun çıkmadı. Denenmeyenler: gerçek bir güncelleme (yeni sürüm numarasıyla), oturum açılışında başlama, yarıda kesilen gerçek kurulum. Yayımlanmadı, uzak depo yok.
 
 ## Çerçeve (kullanıcı onayladı, 2026-12-23)
 - Tek indirilen EXE: kurma, güncelleme, onarma, kaldırma. Başlat menüsü ve Windows'un "Yüklü uygulamalar" listesi.
@@ -173,6 +173,5 @@ Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız dene
 4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü, "Open" düğmesinin yönetici haklarıyla başlatması. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
 
 ## Sırada
-1. Kullanıcının örnek uygulamayla denemesi ve geri bildirimi.
-2. Ayrı onayla gerçek deneme (örnek değil, kaldırılabilir bir sürümle): yönetici izni, kayıt defteri, zamanlanmış görev, yeniden başlatma, yüklü gerçek sürücü dosyasının taşınması.
-3. Karasu DPI'ın bağlanması.
+1. Yayımlama (kullanıcının onayıyla, ayrı oturumda): herkese açık depo. AGPL gereği kaynak, Karasu DPI 26.12.3 ile aynı anda açık olmalı. Önce kişisel bilgi taraması ve kök dizine kısa bir README (İngilizce); bu belge iç nottur.
+2. Sonraki sürümler: uygulamadan güncelleme (indirilen yükleyicinin doğrulanmasıyla), kod imzası, Karasu Hub.
