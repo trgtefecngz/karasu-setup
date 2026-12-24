@@ -47,8 +47,8 @@ fn ours<'a>(xml: &'a str, exe: &Path) -> Option<(&'a str, bool)> {
     if only(principal, "RunLevel")? != "HighestAvailable" {
         return None;
     }
-    let off = only(xml, "Settings").and_then(|s| only(s, "Enabled")) == Some("false");
-    Some((user(principal)?, !off))
+    // The task has a switch, and its trigger another.
+    Some((user(principal)?, !xml.contains("<Enabled>false</Enabled>")))
 }
 
 /// The user in a `Principal`, as a SID.
@@ -210,7 +210,10 @@ mod tests {
         assert_eq!(ours(&good, exe), Some(("S-1-5-21-1-2-3-1001", true)));
         let off = task(&d, exe, "S-1-5-21-1-2-3-1001", false);
         assert_eq!(ours(&off, exe), Some(("S-1-5-21-1-2-3-1001", false)));
-        // The trigger has a switch of its own, and 26.12.2 wrote none for the task.
+        let trigger = good.replacen("<LogonTrigger>\n      <Enabled>true", "<LogonTrigger>\n      <Enabled>false", 1);
+        assert_ne!(trigger, good);
+        assert_eq!(ours(&trigger, exe), Some(("S-1-5-21-1-2-3-1001", false)));
+        // 26.12.2 wrote no switch for the task.
         let without = good.replacen("    <Enabled>true</Enabled>\n    <Mult", "    <Mult", 1);
         assert_ne!(without, good);
         assert_eq!(ours(&without, exe), Some(("S-1-5-21-1-2-3-1001", true)));

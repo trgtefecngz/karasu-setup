@@ -115,6 +115,7 @@ pub fn clean_environment() {
     std::env::set_var("SystemDrive", drive.display().to_string().trim_end_matches('\\'));
     std::env::set_var("ProgramData", drive.join("ProgramData"));
     std::env::set_var("ProgramFiles", drive.join("Program Files"));
+    std::env::set_var("CommonProgramFiles", join(&drive, "Program Files/Common Files"));
     std::env::set_var("PATH", system_dir());
     std::env::set_var("TEMP", windows.join("Temp"));
     std::env::set_var("TMP", windows.join("Temp"));
