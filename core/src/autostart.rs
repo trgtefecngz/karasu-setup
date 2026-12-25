@@ -190,7 +190,15 @@ pub(crate) fn remove(job: &Job, d: &Definition, notes: &mut Vec<Note>) -> std::i
         let xml = job.system.task(&a.task)?;
         std::io::Result::Ok(xml.is_some_and(|x| ours.iter().any(|exe| x.contains(&command(exe)))))
     };
-    let Ok(ours) = there() else {
+    // Windows may have been busy; what cannot be read for good fails each time.
+    let mut answer = there();
+    for _ in 0..2 {
+        if answer.is_err() {
+            std::thread::sleep(job.places.patience);
+            answer = there();
+        }
+    }
+    let Ok(ours) = answer else {
         notes.push(Note::TaskUnread(a.task.clone()));
         return Ok(());
     };

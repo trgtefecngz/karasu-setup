@@ -319,7 +319,7 @@ fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Resu
     // The installed copy brings no setup, so it can only write its own version anew, in its place.
     if source.setup.is_none() {
         match &old {
-            None if !files::there(&own) => return Err(Stop::NotInstalled),
+            None if !files::there(&own.join(OWN_EXE)) => return Err(Stop::NotInstalled),
             Some(o) if o.definition.version != d.version => {
                 let back = format!(
                     "the installation of {} was cut off, and version {} is back. Start the downloaded setup again",

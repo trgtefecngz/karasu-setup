@@ -72,8 +72,9 @@ pub enum Note {
     StartsOld,
     /// The app does not start with Windows any more.
     StartLost,
-    /// Removed, but Windows did not say what the task of this name does. One the app made is
-    /// always readable for an administrator, so it is most likely not ours.
+    /// Removed, but Windows did not say what the task of this name does, also when asked again. An
+    /// administrator can read the one the app makes, so it is most likely not ours. If it is, it
+    /// only fails to start a program that is gone.
     TaskUnread(String),
 }
 

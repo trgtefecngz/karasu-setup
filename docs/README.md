@@ -142,6 +142,8 @@ Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız dene
 - Zararsız deneme yükleyicisinin adı `-pretend-setup.exe`; `-trial-setup.exe` yalnız sürümü `-trial` olan gerçek yükleyicidir.
 - Deneme numaraları sayı olarak sıralanır.
 
+Bu düzeltmelere bağımsız denetçi baktı: küçük noktalarla geçti; ikisi sonradan düzeltildi (testli, yeniden denetlenmedi). Bırakılan: kesilmeden sonra Windows listesinden açılan yükleyicinin ilk sayfası yine "Repair" ya da "Update" önerir, basınca indirilen dosyayı açmasını söyler.
+
 Bakılıp bırakılan (yalnız şüphe): `secure.rs` içindeki `WRITE`, `FILE_WRITE_ATTRIBUTES` iznini saymaz.
 
 ## Sırada

@@ -875,6 +875,19 @@ fn after_a_cut_the_downloaded_setup_does_not_offer_what_it_cannot_do() {
     r.is_whole_apart_from_the_work("1.0.0");
 }
 
+/// A file that is not ours keeps the folder of the setup there, but not the setup in it.
+#[test]
+fn a_folder_without_the_setup_is_no_installation() {
+    let r = rig();
+    cut_at(&r, "1.1.0", "write the shortcut");
+    let note = r.write(r.setup("karasu-test/note.txt"), "mine");
+    let done = repair(&r.job(&go), &Source { package: &package("1.1.0"), setup: None });
+    assert_eq!((done, r.state()), (Err(Stop::NotInstalled), None));
+    assert_eq!(fs::read_to_string(note).unwrap(), "mine");
+    r.install("1.1.0").unwrap();
+    assert!(r.state().unwrap().whole);
+}
+
 #[test]
 fn a_kept_package_that_does_not_fit_its_list_is_not_used() {
     let r = rig();
