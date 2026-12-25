@@ -1,11 +1,11 @@
 //! `karasu-pack --definition app.toml --files folder --icon app.ico --out folder [--trial]`
 //!
-//! Makes `<id>-<version>-setup.exe` and its SHA-256. It first builds the setup without a package,
+//! Makes `<id>-<version>-setup.exe` (with `--trial`: `-pretend-setup.exe`) and its SHA-256. It first builds the setup without a package,
 //! with the name and icon of the app, and then puts that and the package into a copy of it.
 //! Publishes nothing.
 
 use karasu_setup_core::definition::Definition;
-use karasu_setup_core::package::{build, sha256};
+use karasu_setup_core::package::{build, sha256, sums};
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -124,10 +124,12 @@ fn run() -> Result<PathBuf> {
     }
 
     std::fs::create_dir_all(&out).map_err(on(&out))?;
-    let name = format!("{}-{}-{}.exe", d.id, d.version, if trial { "trial-setup" } else { "setup" });
+    // Not "trial": a version may be called so, and its setup is a real one.
+    let name = format!("{}-{}-{}.exe", d.id, d.version, if trial { "pretend-setup" } else { "setup" });
     let exe = out.join(&name);
     std::fs::write(&exe, &setup).map_err(on(&exe))?;
-    put_inside(&exe, &[("PACKAGE", &package), ("SETUP", &miniz_oxide::deflate::compress_to_vec(&setup, 9))])?;
+    let packed = miniz_oxide::deflate::compress_to_vec(&setup, 9);
+    put_inside(&exe, &[("PACKAGE", &package), ("SETUP", &packed), ("SUMS", sums(&package, &setup).as_bytes())])?;
     let hash = sha256(&std::fs::read(&exe).map_err(on(&exe))?);
     let sum = out.join(format!("{name}.sha256"));
     std::fs::write(&sum, format!("{hash}  {name}\n")).map_err(on(&sum))?;

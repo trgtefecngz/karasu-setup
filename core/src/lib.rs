@@ -72,6 +72,9 @@ pub enum Note {
     StartsOld,
     /// The app does not start with Windows any more.
     StartLost,
+    /// Removed, but Windows did not say what the task of this name does. One the app made is
+    /// always readable for an administrator, so it is most likely not ours.
+    TaskUnread(String),
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -96,7 +99,7 @@ impl Outcome {
                 Note::Unknown(_) => true,
                 // Left over from a setup of ours, not from the app.
                 Note::AtRestart(p) | Note::Stays(p) => p.starts_with(&setup),
-                Note::InUse(_) | Note::Foreign(_) | Note::StartsOld | Note::StartLost => false,
+                Note::InUse(_) | Note::Foreign(_) | Note::StartsOld | Note::StartLost | Note::TaskUnread(_) => false,
             })
     }
 }

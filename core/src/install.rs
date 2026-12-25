@@ -44,8 +44,17 @@ pub fn entry_key(id: &str) -> String {
     format!("Karasu.{id}")
 }
 
-/// What is installed under this id. Changes nothing.
+/// What is installed under this id. Changes nothing. After an installation that was cut off it is
+/// the version the next work goes back to first, not the new one that may already be in its place.
 pub fn state(job: &Job, id: &str) -> Result<Option<State>> {
+    let work = job.places.work(id);
+    if let Ok(Some(_held)) = files::hold(&work, &job.places.rules, false) {
+        if let Ok(Found::Journal(j)) = Journal::load(&work) {
+            if j.phase == Phase::Swapping && j.new.definition.id == id {
+                return Ok(j.old.map(|o| State { version: o.definition.version, whole: false }));
+            }
+        }
+    }
     Ok(installed(job, id)?.map(|m| {
         let app = job.places.app(&m.definition);
         let whole = m.files.iter().all(|f| {
@@ -307,6 +316,22 @@ fn installing(job: &Job, source: &Source, package: &Package, same: bool) -> Resu
         return Err(Stop::NotInstalled);
     }
     let (app, own) = (job.places.app(d), job.places.own(&d.id));
+    // The installed copy brings no setup, so it can only write its own version anew, in its place.
+    if source.setup.is_none() {
+        match &old {
+            None if !files::there(&own) => return Err(Stop::NotInstalled),
+            Some(o) if o.definition.version != d.version => {
+                let back = format!(
+                    "the installation of {} was cut off, and version {} is back. Start the downloaded setup again",
+                    d.version, o.definition.version
+                );
+                return Err(failed("repair", back));
+            }
+            // Both were written together: one of them has changed since.
+            Some(o) if *o != new.stored() => return Err(Stop::Damaged("its package or its list".into())),
+            _ => {}
+        }
+    }
     // A new name would leave the old folder and shortcut behind.
     if old.as_ref().is_some_and(|o| o.definition.name != d.name) {
         return Err(failed("update", "the app has another name now; remove the old one first"));
@@ -547,6 +572,10 @@ fn back(job: &Job, j: &mut Journal, work: &Path) -> Result<Vec<Note>> {
     let mut notes = Vec::new();
     let (app, own) = (j.folder(work, "app-new"), j.folder(work, "own-new"));
     clear(job, &app, paths(&j.new), &job.places.app(d), &mut notes);
+    // Started from Windows' list after the cut, it is this very setup that goes back.
+    if files::there(&own.join(OWN_EXE)) {
+        discard(job, &own.join(OWN_EXE), &mut notes);
+    }
     clear(job, &own, OWN.into_iter(), &job.places.own(&d.id), &mut notes);
     if !files::there(&app) && !files::there(&own) && j.start.is_none() {
         close(work);

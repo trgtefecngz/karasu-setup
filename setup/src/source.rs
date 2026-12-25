@@ -33,11 +33,21 @@ fn inside(name: &str) -> Option<&'static [u8]> {
     }
 }
 
+/// The setup that stays, when it and the package are what `pack` put in.
+fn unpack(package: &[u8], packed: &[u8], sums: Option<&[u8]>) -> Result<Vec<u8>, Stop> {
+    let damaged = |s: &str| Stop::Damaged(s.to_string());
+    let setup = miniz_oxide::inflate::decompress_to_vec_with_limit(packed, 1 << 28)
+        .map_err(|_| damaged("the setup in it"))?;
+    if sums != Some(karasu_setup_core::package::sums(package, &setup).as_bytes()) {
+        return Err(damaged("its checksum"));
+    }
+    Ok(setup)
+}
+
 pub fn find(places: &Places) -> Result<Source, Stop> {
     if let (Some(package), Some(setup)) = (inside("PACKAGE"), inside("SETUP")) {
         // Packed only to keep the download small. Nobody can change it here.
-        let setup = miniz_oxide::inflate::decompress_to_vec_with_limit(setup, 1 << 28)
-            .map_err(|_| Stop::Damaged("the setup in it".into()))?;
+        let setup = unpack(package, setup, inside("SUMS"))?;
         return Ok(Source { package: Cow::Borrowed(package), setup: Some(setup) });
     }
     let damaged = |s: &str| Stop::Damaged(s.to_string());
@@ -63,4 +73,31 @@ pub fn trial_root() -> Option<std::path::PathBuf> {
         return above.get(5).map(|p| p.to_path_buf());
     }
     Some(exe.parent()?.join("Trial PC"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_changed_bit_is_found() {
+        let (package, setup) = (b"KARASU1\n name Karasu DPI and more".to_vec(), b"the setup that stays ".repeat(20));
+        let packed = miniz_oxide::deflate::compress_to_vec(&setup, 9);
+        let sums = karasu_setup_core::package::sums(&package, &setup).into_bytes();
+        assert_eq!(unpack(&package, &packed, Some(&sums)).unwrap(), setup);
+        assert!(matches!(unpack(&package, &packed, None), Err(Stop::Damaged(_))));
+        let parts = [&package, &packed, &sums];
+        for (which, part) in parts.iter().enumerate() {
+            for bit in 0..part.len() * 8 {
+                let mut now = parts.map(Vec::clone);
+                now[which][bit / 8] ^= 1 << (bit % 8);
+                match unpack(&now[0], &now[1], Some(&now[2])) {
+                    Err(Stop::Damaged(_)) => {}
+                    // A bit after the end of the packed data means nothing.
+                    Ok(s) => assert!(which == 1 && s == setup, "{which} {bit}"),
+                    Err(e) => panic!("{e:?}"),
+                }
+            }
+        }
+    }
 }

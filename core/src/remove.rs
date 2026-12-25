@@ -177,7 +177,7 @@ fn removing(job: &Job, id: &str, package: Option<&Package>, keep: bool) -> Resul
     job.step("delete the task")?;
     // One that is still to be made again is not wanted any more.
     install::close(&job.places.work(id));
-    autostart::remove(job, d).map_err(|e| failed("switch off \"Start with Windows\"", e))?;
+    autostart::remove(job, d, &mut out.notes).map_err(|e| failed("switch off \"Start with Windows\"", e))?;
 
     // Only out of a folder we hold: one that was left alone may lead anywhere.
     let lock_file = d

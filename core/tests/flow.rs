@@ -167,6 +167,9 @@ impl Rig {
         // Nothing of the work is left.
         assert!(!self.setup("state").exists(), "{:#?}", self.tree().keys());
     }
+    fn is_whole_apart_from_the_work(&self, version: &str) {
+        assert_eq!(self.state(), Some(State { version: version.into(), whole: true }));
+    }
     fn nothing_left(&self) {
         let tree = self.tree();
         assert_eq!(tree.len(), 4, "{:#?}", tree.keys());
@@ -821,6 +824,86 @@ fn cut_at(r: &Rig, version: &str, at: &str) {
     let done = catch_unwind(AssertUnwindSafe(|| r.install_with(version, &step)));
     std::panic::set_hook(quiet);
     assert!(done.is_err());
+}
+
+/// As after a power cut: the user opens the setup from Windows' list, which is the new one.
+#[test]
+fn the_kept_setup_of_a_cut_installation_does_not_get_stuck() {
+    let new = package("1.1.0");
+    for (before, removing) in [(false, false), (false, true), (true, false), (true, true)] {
+        let r = rig();
+        if before {
+            r.install("1.0.0").unwrap();
+        }
+        cut_at(&r, "1.1.0", "write the shortcut");
+        // It says what there will be, not what lies there.
+        assert_eq!(r.state().map(|s| s.version), before.then(|| "1.0.0".to_string()));
+        let p = running(&r.setup("karasu-test/setup.exe"));
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            if removing {
+                remove(&r.job(&go), ID, Some(&Package::open(&new).unwrap()), false)
+            } else {
+                repair(&r.job(&go), &Source { package: &new, setup: None })
+            }
+        }));
+        stop(p);
+        let done = done.unwrap();
+        match (before, removing) {
+            (false, _) => assert_eq!(done, Err(Stop::NotInstalled)),
+            (true, true) => assert!(!done.unwrap().partial),
+            (true, false) => {
+                assert!(matches!(&done, Err(Stop::Failed { why, .. }) if why.contains("1.0.0 is back")), "{done:?}");
+                assert_eq!(r.state(), Some(State { version: "1.0.0".into(), whole: true }));
+            }
+        }
+        assert_eq!(r.system.entry("Karasu.karasu-test").unwrap().is_some(), before && !removing);
+        // The downloaded one goes on from there.
+        r.install("1.1.0").unwrap();
+        r.is_whole("1.1.0");
+    }
+}
+
+#[test]
+fn after_a_cut_the_downloaded_setup_does_not_offer_what_it_cannot_do() {
+    let r = rig();
+    cut_at(&r, "1.0.0", "commit");
+    assert_eq!(r.state(), None, "a first installation, not a repair");
+    r.install("1.0.0").unwrap();
+    r.is_whole("1.0.0");
+    // Only new files beside the old ones: the installed version is the old one, and whole.
+    cut_at(&r, "1.1.0", "stage the setup");
+    r.is_whole_apart_from_the_work("1.0.0");
+}
+
+#[test]
+fn a_kept_package_that_does_not_fit_its_list_is_not_used() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let mut other = definition("1.0.0");
+    other.publisher = "Jarasu".into();
+    let files = [
+        ("karasu-test.exe".to_string(), b"app 1.0.0".to_vec()),
+        ("docs/read me.txt".to_string(), b"text 1.0.0".to_vec()),
+        ("old/gone.txt".to_string(), b"old".to_vec()),
+    ];
+    let changed = build(other, &files).unwrap();
+    let before = r.all();
+    let done = repair(&r.job(&go), &Source { package: &changed, setup: None });
+    assert!(matches!(done, Err(Stop::Damaged(_))), "{done:?}");
+    assert_eq!(r.all(), before);
+    // It can still be removed: that goes by the list.
+    remove(&r.job(&go), ID, Some(&Package::open(&changed).unwrap()), false).unwrap();
+    r.nothing_left();
+}
+
+#[test]
+fn a_task_nobody_can_read_does_not_keep_the_app_here() {
+    let r = rig();
+    r.install("1.0.0").unwrap();
+    let deaf = Deaf(&r.system, Cell::new(true));
+    let out = remove(&Job { places: &r.places, system: &deaf, before: &go }, ID, None, false).unwrap();
+    assert_eq!(out, Outcome { notes: vec![Note::TaskUnread("Karasu Test".into())], ..Outcome::default() });
+    r.nothing_left();
 }
 
 #[test]

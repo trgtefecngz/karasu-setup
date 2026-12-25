@@ -10,7 +10,7 @@ const root = path.resolve(import.meta.dirname, '..');
 const from = path.join(root, 'paket', 'deneme');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'karasu-setup-'));
 const exe = v => path.join(tmp, `setup-${v}.exe`);
-for (const v of ['1.0.0', '1.1.0']) fs.copyFileSync(path.join(from, `karasu-sample-${v}-trial-setup.exe`), exe(v));
+for (const v of ['1.0.0', '1.1.0']) fs.copyFileSync(path.join(from, `karasu-sample-${v}-pretend-setup.exe`), exe(v));
 const pc = path.join(tmp, 'Trial PC');
 const app = path.join(pc, 'Program Files', 'Karasu', 'Karasu Sample');
 const own = path.join(pc, 'Program Files', 'Karasu', 'Setup', 'karasu-sample', 'setup.exe');
@@ -134,6 +134,26 @@ fn main() { unsafe {
   assert.equal(silent(exe('1.1.0'), '--install'), 0);
   assert.equal(silent(exe('1.1.0'), '--uninstall', '--delete-settings'), 0);
   assert.ok(left().every(f => f.startsWith('removed-')), left().join());
+
+  // A single wrong bit, as after a bad download: in the head of the package, in the setup that stays,
+  // in the checksum. Nothing is installed.
+  const good = fs.readFileSync(exe('1.0.0'));
+  const at = good.lastIndexOf('KARASU1\n');
+  assert.ok(at > 0);
+  const sums = [...good.toString('latin1').matchAll(/[0-9a-f]{64}\n[0-9a-f]{64}\n/g)].at(-1).index;
+  const name = good.indexOf('Karasu Sample', at);
+  const setupIn = (() => { // the largest gap between the parts is the packed setup
+    const end = at + 12 + good.readUInt32LE(at + 8);
+    return sums > end ? sums - 5000 : end - 5000;
+  })();
+  const before = left().length;
+  for (const [what, where] of [['name', name], ['magic', at], ['setup', setupIn], ['sums', sums + 70]]) {
+    const bad = Buffer.from(good);
+    bad[where] ^= 1;
+    fs.writeFileSync(path.join(tmp, 'bad.exe'), bad);
+    assert.equal(silent(path.join(tmp, 'bad.exe'), '--install'), 15, what);
+    assert.equal(left().length, before, what);
+  }
 
   // A copy without its package is of no use anywhere else.
   const lone = path.join(tmp, 'lone.exe');

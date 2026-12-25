@@ -75,6 +75,12 @@ pub fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// The hashes of a downloaded setup: of its package and of the setup it leaves behind, unpacked.
+/// The package names the hashes of its files, but nothing in it covers its own head.
+pub fn sums(package: &[u8], setup: &[u8]) -> String {
+    format!("{}\n{}\n", sha256(package), sha256(setup))
+}
+
 pub struct Package<'a> {
     pub manifest: Manifest,
     blob: &'a [u8],

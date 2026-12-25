@@ -40,7 +40,7 @@ Diskte: uygulama `Program Files\Karasu\<Ad>`, kurulu yükleyici `Program Files\K
 ```
 cargo test                                         çekirdek testleri
 cargo test -p karasu-setup --features trial        komut satırı testi (özelliksiz sürüm yönetici izni ister)
-powershell -File scripts/make-trial.ps1            iki deneme yükleyicisi: paket\deneme
+powershell -File scripts/make-trial.ps1            iki zararsız yükleyici (`-pretend-setup.exe`): paket\deneme
 node scripts/check-trial.mjs                       o ikisini uçtan uca dener (sahte DLL testi dahil)
 node scripts/check-exe.mjs setup.exe [--trial]      bitmiş yükleyicinin iznine ve DLL korumasına çalıştırmadan bakar
 ```
@@ -81,7 +81,7 @@ Yalnız yükleyicinin kendi dosyası yeniden başlatma bekliyorsa kod 0'dır, do
 |---|---|
 | `id` | değişmez kimlik, `karasu` ile başlar |
 | `name` | görünen ad ve klasör adı. Sonradan değişirse güncelleme reddedilir |
-| `publisher`, `version`, `exe`, `website` | `version`: `26.12.3` veya `26.12.3-trial`; `website` isteğe bağlı |
+| `publisher`, `version`, `exe`, `website` | `version`: `26.12.3` veya `26.12.3-trial2`; ekteki rakamlar sayı olarak sıralanır (`trial9` < `trial10`), her deneme yeni bir numara alır. `website` isteğe bağlı |
 | `lock` | uygulamanın açıkken `LockFileEx` ile kilitlediği, ProgramData altındaki dosya |
 | `open-when-done` | isteğe bağlı, varsayılan `false`. Bitiş ekranında uygulamayı açan düğme (kural 10). Uygulama yükleyicinin yönetici haklarıyla başlar: **yalnız kendisi zaten yönetici hakkı isteyen uygulamalarda kullanılır.** İlk `[[data]]` satırından önce yazılır |
 | `old-mutex` | isteğe bağlı. Kilit dosyasından önceki sürümlerin açıkken tuttuğu mutex adları, `Global\Karasu…` biçiminde. İlk `[[data]]` satırından önce yazılır |
@@ -108,9 +108,10 @@ Paketlenecek dosyalar: `karasu-dpi.exe`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, R
 - Silinmiş bir alt klasörün tutamacı açıkken üst klasör boş sayılmıyor.
 
 ## Sınırlar
+- Kaldırma, "Start with Windows" görevini okuyamazsa bunu söyler ve sürer (herkes o klasöre aynı adla bir dosya koyabilir). Uygulamanın kendi görevini yönetici her zaman okuyabilir.
 - `old-mutex` adında bir mutex'i her kullanıcı açabilir; kurma ve kaldırma o zaman "uygulama açık" deyip bekler. Hiçbir şey bozulmaz.
 - Kaldırma, veri klasörünün yanındaki `<klasör>.untrusted-*` klasörlerini (uygulamanın kenara çektikleri) yalnız adıyla söyler; açmaz, silmez.
-- İmza yok: Windows "bilinmeyen yayıncı" der, Akıllı Uygulama Denetimi açıksa tümden engelleyebilir. Özet bozulmayı yakalar, sahteciliği yakalamaz.
+- İmza yok: Windows "bilinmeyen yayıncı" der, Akıllı Uygulama Denetimi açıksa tümden engelleyebilir. Özet bozulmayı yakalar, sahteciliği yakalamaz. Paketin tamamının ve geride kalan yükleyicinin özeti `SUMS` kaynağındadır (`pack` koyar); uygulamanın dosyalarının özeti ayrıca paketin içindedir. `SUMS` olmayan yükleyici çalışmaz.
 - Elektrik tam klasörler yer değiştirirken kesilirse uygulama açılmaz; yükleyici yeniden açılınca eski sürüm döner.
 - Kurulu yükleyici kendini kaldırınca `Karasu\Setup\removed-….exe` yeniden başlatmaya kadar kalır.
 - İşlem kaydı okunamayacak kadar bozulursa içindekiler `Karasu\Setup\state\unreadable-…` altında bırakılır ve yeri söylenir.
@@ -132,6 +133,16 @@ Kodu yazmayan denetçi üç tur baktı: `98ec954` kaldı, `d2f0b92` yalnız dene
 4. O zaman görülecekler: yönetici sahipli klasörlerin kabulü, HKLM, `schtasks` ile başka kullanıcının SID'i, yeniden başlatmada silme, yüklü gerçek sürücü, "Open" düğmesinin yönetici haklarıyla başlatması. Karasu DPI'ın `create_dir_all` ile açtığı klasörlerin sahibi Administrators değilse kaldırmada kalırlar ve adları söylenir.
 
 **Yayın öncesi denetim (2026-12-24, `84b1711`):** kritik veya yüksek bulgu yok; "Open" düğmesi ve bekleme ekranı da bakıldı. Dört küçük bulgudan ikisi (eski görevin tanınması, kapalı görevin açılması) düzeltildi, ikisi yukarıda sınır ve kural olarak yazıldı. Geçmişteki ad, kullanıcının GitHub profilinde herkese açık olan addır; öyle kalması kullanıcının kararıdır.
+
+**Denetim (2026-12-25, `c919521`, yani yayımlanan 26.12.3'ün yükleyicisi):** kritik veya yüksek bulgu yok, bir orta ve beş düşük bulgu. Düzeltilenler (dal `fix/audit-2026-12-25`):
+- Bozuk indirmede paketin başı ve geride kalan yükleyici denetlenmiyordu: artık `SUMS`. Kurulu kopya onarırken paketi listesiyle karşılaştırır; kaldırma listeye göre yürür.
+- Okunamayan görev kaldırmayı durdurmaz.
+- Yarıda kesilen kurulumdan sonra Windows listesinden açılan yükleyici takılmaz: çalışan kendi kopyası kenara taşınır, eski sürüm döner.
+- Kesilmeden sonra ilk sayfa (`state`) geri dönülecek sürümü gösterir; "Repair" önerip "kurulu değil" demez.
+- Zararsız deneme yükleyicisinin adı `-pretend-setup.exe`; `-trial-setup.exe` yalnız sürümü `-trial` olan gerçek yükleyicidir.
+- Deneme numaraları sayı olarak sıralanır.
+
+Bakılıp bırakılan (yalnız şüphe): `secure.rs` içindeki `WRITE`, `FILE_WRITE_ATTRIBUTES` iznini saymaz.
 
 ## Sırada
 1. Her yayında yükleyicinin kullanılan hâli etiketlenir (AGPL).

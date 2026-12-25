@@ -44,6 +44,7 @@ pub fn note(n: &Note) -> String {
         Note::Foreign(p) => format!("Left alone, because other programs could have made it: {}", p.display()),
         Note::Stays(p) => format!("Could not be deleted: {}", p.display()),
         Note::StartsOld => "Start with Windows still opens the old version. Switch it off and on in the app.".into(),
+        Note::TaskUnread(task) => format!("The task \"{task}\" in Windows' Task Scheduler could not be read and was left alone. Delete it there if you made it with the app."),
         Note::StartLost => "Start with Windows is off now. Switch it on again in the app.".into(),
     }
 }

@@ -180,8 +180,9 @@ pub(crate) fn migrate(job: &Job, j: &mut Journal, work: &Path, notes: &mut Vec<N
 }
 
 /// Before a removal: delete the task if it starts this app, whichever version. An error when it
-/// is not known to be gone.
-pub(crate) fn remove(job: &Job, d: &Definition) -> std::io::Result<()> {
+/// is ours and not known to be gone. One that cannot be read is told and left: every user can put
+/// a file with its name among the tasks, and that must not keep the app here for ever.
+pub(crate) fn remove(job: &Job, d: &Definition, notes: &mut Vec<Note>) -> std::io::Result<()> {
     let Some(a) = &d.autostart else { return Ok(()) };
     let mut ours: Vec<PathBuf> = vec![job.places.app(d).join(&d.exe)];
     ours.extend(a.old_exe.as_ref().map(|p| job.places.program(p)));
@@ -189,7 +190,11 @@ pub(crate) fn remove(job: &Job, d: &Definition) -> std::io::Result<()> {
         let xml = job.system.task(&a.task)?;
         std::io::Result::Ok(xml.is_some_and(|x| ours.iter().any(|exe| x.contains(&command(exe)))))
     };
-    if there()? {
+    let Ok(ours) = there() else {
+        notes.push(Note::TaskUnread(a.task.clone()));
+        return Ok(());
+    };
+    if ours {
         job.system.delete_task(&a.task)?;
         if there()? {
             return Err(std::io::Error::other("the task is still there"));
